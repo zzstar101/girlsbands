@@ -84,6 +84,11 @@ export function subjectAfter(text: string, noun?: string): string {
   return `${text}${gap}${noun ? withSubject(noun) : SITE.subject}`;
 }
 
+/** 友链：不属于某个企划或乐队、全站都挂的站，显示在侧栏「友链」。 */
+export const FRIEND_LINKS: ReadonlyArray<{ name: string; url: string; note: string }> = [
+  { name: "赛马娘演出综合站", url: "https://umamusumelivewiki.top/", note: "赛马娘演出与音乐资料库（非官方）" },
+];
+
 /**
  * 友站：某个企划或乐队有自己的中文社区时，在它的企划页、乐队页页头链过去（站主 2026-10-07）。
  * 键是 industry/taxonomy.ts 的实体 id。
