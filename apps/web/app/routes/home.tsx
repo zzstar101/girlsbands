@@ -1,9 +1,11 @@
+import { useMemo } from "react";
 import { data as withHeaders, redirect, useLoaderData, useRouteLoaderData, Link } from "react-router";
 import type { Route } from "./+types/home";
 import type { ActionCenterResponse, TimelineResponse } from "@girlsbands/contracts/site";
 import { FRANCHISES, ENTITIES } from "@girlsbands/industry/taxonomy";
 import type { loader as rootLoader } from "../root";
 import type { HomeResponse, TimelineCard } from "@girlsbands/contracts/site";
+import { loadClientCache, useSeedRouteCache } from "../lib/client-cache";
 import { BandEqualizer } from "../features/feed/BandEqualizer";
 import { Ticket } from "../features/feed/Ticket";
 import { HeroSide } from "../features/feed/HeroSide";
@@ -41,6 +43,10 @@ export async function loader({ request }: Route.LoaderArgs) {
   return withHeaders({ data, filters, actions }, { headers: apiDeadlineCache(60, Date.now(), upstream, actionsUpstream) });
 }
 
+export async function clientLoader({ request, serverLoader }: Route.ClientLoaderArgs) {
+  return loadClientCache(request, serverLoader, 30_000);
+}
+
 export function meta({ loaderData }: Route.MetaArgs) {
   const path = listPath("/", loaderData ? filterParams(loaderData.filters) : {});
   const titles = loaderData?.data.cards.map((c) => c.item.title) ?? [];
@@ -53,8 +59,8 @@ export function headers({ loaderHeaders }: Route.HeadersArgs) {
   return loaderHeaders;
 }
 
-function HomeHero({ home, cards }: { home: HomeResponse; cards: TimelineCard[] }) {
-  const tickets = home.deadlines.days.flatMap((d) => d.items).slice(0, 3);
+function HomeHero({ home, cards, deadlines }: { home: HomeResponse; cards: TimelineCard[]; deadlines: HomeResponse["deadlines"]["days"][number]["items"] }) {
+  const tickets = deadlines.slice(0, 3);
   return <header className="hero">
     <div className="beams" aria-hidden="true"><span className="beam b1" /><span className="beam b2" /></div><div className="hero-dots halftone" aria-hidden="true" />
     <div className="hero-main">
@@ -67,19 +73,22 @@ function HomeHero({ home, cards }: { home: HomeResponse; cards: TimelineCard[] }
       <HeroSide home={home} cards={cards} />
       <IssueSeal day={home.today} /><div className="stats">{[[home.stats.weekDeadlines, '本周截止'], [home.stats.monthDates, '30 天内日程'], [home.stats.bands, '收录乐队'], [home.stats.sources, '信源']].map(([n, label], i) => <div className="stat" key={label}><span className="n"><Count value={Number(n)} delay={i * 80} /></span><div className="l">{label}</div></div>)}</div>
     </div>
-    <section className="nextup"><div className="nextup-head"><h2>NEXT UP <span className="text-[14px] font-sans font-bold">近期日程</span></h2><Link to="/deadlines">日程列表</Link></div><div className="tickets">{tickets.map((item, i) => <Ticket key={`${item.itemId}-${item.at}-${i}`} item={item} from={home.deadlines.from} />)}{!tickets.length && <p className="border-y border-line py-6 text-ink-3">未来 30 天暂无已收录日程。</p>}</div></section>
+    <section className="nextup"><div className="nextup-head"><h2>NEXT UP <span className="text-[14px] font-sans font-bold">近期日程</span></h2><Link to="/deadlines" prefetch="intent">日程列表</Link></div><div className="tickets">{tickets.map((item, i) => <Ticket key={`${item.itemId}-${item.at}-${i}`} item={item} from={home.deadlines.from} />)}{!tickets.length && <p className="border-y border-line py-6 text-ink-3">未来 30 天暂无已收录日程。</p>}</div></section>
   </header>;
 }
 
 export default function Home() {
-  const { data, filters, actions } = useLoaderData<typeof loader>();
+  const loaded = useLoaderData<typeof loader>();
+  useSeedRouteCache(loaded, 30_000);
+  const { data, filters, actions } = loaded;
   const home = useRouteLoaderData<typeof rootLoader>('root')?.home;
+  const flatDeadlines = useMemo(() => home?.deadlines.days.flatMap((d) => d.items) ?? [], [home?.deadlines]);
   const following = filters.subjects.length > 0;
   const sliced = Boolean(filters.tag || filters.category || filters.channel !== "all" || following);
   return <div className="pb-6 flyer-home">
     <FeedBar base="/" category={filters.category} channel={filters.channel} subjects={filters.subjects} />
     <ActiveFilters base="/" category={filters.category} channel={filters.channel} tag={filters.tag} subjects={filters.subjects} />
-    {home && !sliced && <><Ticker items={home.deadlines.days.flatMap((d) => d.items)} /><HomeHero home={home} cards={data.cards} />
+    {home && !sliced && <><Ticker items={flatDeadlines} /><HomeHero home={home} cards={data.cards} deadlines={flatDeadlines} />
       <SectionHeader id="bands" title="乐队" kicker="BANDS" aside={<span className="text-[12px] text-ink-4">近 7 天</span>} />
       <BandEqualizer counts={home.bandWeek} /><ProjectRail projects={home.projects} /><TrackRail counts={home.trackCounts} />
     </>}

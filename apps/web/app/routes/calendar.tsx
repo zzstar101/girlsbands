@@ -7,6 +7,7 @@ import type { CalendarResponse } from "@girlsbands/contracts/site";
 import { ENTITIES, FRANCHISES, seriesKeyOf, seriesOf } from "@girlsbands/industry/taxonomy";
 import type { Route } from "./+types/calendar";
 import { edgeTtl, loadOr404 } from "../lib/api.server";
+import { loadClientCache, useSeedRouteCache } from "../lib/client-cache";
 import { pageMeta, titled } from "../lib/seo";
 import { subjectOfId } from "../features/feed/bands";
 import { MonthCalendar, eventAccent } from "../features/topic/Calendar";
@@ -38,6 +39,10 @@ export async function loader({ request }: Route.LoaderArgs) {
   return { calendar, subject, month };
 }
 
+export async function clientLoader({ request, serverLoader }: Route.ClientLoaderArgs) {
+  return loadClientCache(request, serverLoader, 60_000);
+}
+
 export function headers() {
   return edgeTtl(300);
 }
@@ -58,6 +63,7 @@ function Chip({ to, active, accent, children }: { to: string; active: boolean; a
   return (
     <Link
       to={to}
+      prefetch="intent"
       preventScrollReset
       aria-current={active ? "true" : undefined}
       style={active && accent ? { backgroundColor: accent, borderColor: accent } : !active && accent ? { borderLeftColor: accent } : undefined}
@@ -71,7 +77,9 @@ function Chip({ to, active, accent, children }: { to: string; active: boolean; a
 }
 
 export default function CalendarPage() {
-  const { calendar, subject } = useLoaderData<typeof loader>();
+  const loaded = useLoaderData<typeof loader>();
+  useSeedRouteCache(loaded, 60_000);
+  const { calendar, subject } = loaded;
   const project = seriesKeyOf(subject) ?? subject;
   const bands = seriesOf(project).filter((id) => id !== project && ENTITIES[id]?.kind === "band");
   const current = subjectOfId(subject);

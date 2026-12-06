@@ -3,6 +3,7 @@ import type { Route } from "./+types/report-latest";
 import type { ReportLatestPage } from "@girlsbands/contracts/site";
 import { SITE, subjectAfter, withSubject } from "@girlsbands/industry/site";
 import { edgeTtl, loadOr404 } from "../lib/api.server";
+import { loadClientCache, useSeedRouteCache } from "../lib/client-cache";
 import { pageMeta, reportLd } from "../lib/seo";
 import { beijingDate } from "@girlsbands/contracts/time";
 import { EmptyState } from "../components/ui/Page";
@@ -17,6 +18,10 @@ export async function loader({ request }: Route.LoaderArgs) {
   const kind = kindFromPath(new URL(request.url).pathname);
   const { index, report } = await loadOr404<ReportLatestPage>(`/api/site/reports/${kind}/latest-page`, { signal: request.signal });
   return { kind, report, index, today: beijingDate(Date.now()) };
+}
+
+export async function clientLoader({ request, serverLoader }: Route.ClientLoaderArgs) {
+  return loadClientCache(request, serverLoader, 60_000);
 }
 
 export function meta({ loaderData, location }: Route.MetaArgs) {
@@ -38,7 +43,9 @@ export function headers() {
 }
 
 export default function ReportLatestPage() {
-  const { kind, report, index, today } = useLoaderData<typeof loader>();
+  const loaded = useLoaderData<typeof loader>();
+  useSeedRouteCache(loaded, 60_000);
+  const { kind, report, index, today } = loaded;
   return (
     <ReportLayout kind={kind} index={index} current={report?.key ?? null} today={today} outline={report ? reportOutline(report) : []}>
       {report ? <ReportPaper report={report} index={index} /> : <EmptyState title={subjectAfter("还没有发布", KIND_LABEL[kind])}>第一期发布后会出现在这里。</EmptyState>}

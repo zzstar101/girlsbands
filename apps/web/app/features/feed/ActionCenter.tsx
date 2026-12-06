@@ -18,7 +18,7 @@ function Row({ d, from }: { d: DeadlineView; from: string }) {
     <div>
       <div className={`k ${kind.className}`}>{kind.label}<i>{clockText(d.localTime, d.timezone)}</i></div>
       <Countdown at={d.at} timezone={d.timezone} from={from} />
-      <Link className="tt block" to={`/items/${d.itemId}`}><FanOnlyBadge organizer={d.organizer} className="mr-1.5 align-[1px]" />{d.title}</Link>
+      <Link className="tt block" to={`/items/${d.itemId}`} prefetch="intent"><FanOnlyBadge organizer={d.organizer} className="mr-1.5 align-[1px]" />{d.title}</Link>
       <ArtistLine subjects={d.subjects.map(subjectOfId).filter((s): s is Subject => !!s)} className="mt-2" />
     </div>
   </li>;
@@ -43,7 +43,7 @@ function Group({ title, items, from, max }: { title: string; items: DeadlineView
 export function ActionCenter({ data }: { data: ActionCenterResponse }) {
   const total = data.liveToday.length + data.dueToday.length + data.onSale.length + data.upcoming.length;
   return <section className="mb-5 lg:mb-7">
-    <SectionHeader title="行动中心" kicker="ACTION" count={total} aside={<Link to="/deadlines">{md(data.from)}–{md(data.to)} 全部</Link>} />
+    <SectionHeader title="行动中心" kicker="ACTION" count={total} aside={<Link to="/deadlines" prefetch="intent">{md(data.from)}–{md(data.to)} 全部</Link>} />
     {total === 0 ? <p className="py-4 text-[13px] text-ink-3">这段时间内暂无已收录的日程。</p> : <>
       <Group title="今天有活动" items={data.liveToday} from={data.from} max={TODAY_ROWS} />
       <Group title="今天截止" items={data.dueToday} from={data.from} max={TODAY_ROWS} />

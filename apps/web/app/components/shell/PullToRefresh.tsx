@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useRevalidator } from "react-router";
 import { RingMark } from "../Logo";
+import { clearClientCache } from "../../lib/client-cache";
 import { isPhone } from "./screens";
 import { standalone } from "./InstallGuide";
 
@@ -67,6 +68,7 @@ export function PullToRefresh() {
       busy = true;
       setLoading(true);
       setPull(TRIGGER);
+      clearClientCache();
       void revalidate
         .current()
         .catch(() => {})

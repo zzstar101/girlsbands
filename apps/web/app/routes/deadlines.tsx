@@ -5,6 +5,7 @@ import type { DeadlineKind, DeadlineView, DeadlinesResponse } from "@girlsbands/
 import { ENTITIES, FRANCHISES } from "@girlsbands/industry/taxonomy";
 import { subjectAfter, withSubject } from "@girlsbands/industry/site";
 import { edgeTtl, loadOr404 } from "../lib/api.server";
+import { loadClientCache, useSeedRouteCache } from "../lib/client-cache";
 import { listPath, pageMeta } from "../lib/seo";
 import { weekdayShort } from "../lib/format";
 import { DayHeader } from "../features/feed/Timeline";
@@ -31,6 +32,10 @@ export async function loader({ request }: { request: Request }) {
   const kinds = url.searchParams.get("kinds")?.trim() || null;
   const path = listPath("/api/site/deadlines", { horizon: HORIZON_DAYS, subject, kinds });
   return { deadlines: await loadOr404<DeadlinesResponse>(path, { signal: request.signal }), subject, kinds };
+}
+
+export async function clientLoader({ request, serverLoader }: Route.ClientLoaderArgs) {
+  return loadClientCache(request, serverLoader, 60_000);
 }
 
 export function meta({ loaderData }: Route.MetaArgs) {
@@ -91,6 +96,7 @@ function Chip({ to, active, children }: { to: string; active: boolean; children:
   return (
     <Link
       to={to}
+      prefetch="intent"
       aria-current={active ? "true" : undefined}
       className={`rounded-full border px-3 py-1 text-[12.5px] transition-colors ${active ? "border-band bg-band text-white" : "border-line text-ink-3 hover:border-band hover:text-band"}`}
     >
@@ -123,7 +129,9 @@ function FilterBar({ subject, kinds }: { subject: string | null; kinds: string |
 }
 
 export default function DeadlinesPage() {
-  const { deadlines, subject, kinds } = useLoaderData<typeof loader>();
+  const loaded = useLoaderData<typeof loader>();
+  useSeedRouteCache(loaded, 60_000);
+  const { deadlines, subject, kinds } = loaded;
   const { days, total, from, to } = deadlines;
   const soon = days.flatMap((d) => d.items.filter((i) => i.soon));
   const filtered = Boolean(subject || kinds);
@@ -155,7 +163,7 @@ export default function DeadlinesPage() {
           </p>
         </div>
         <div className="flex items-center gap-4">
-          <Link to={subject ? `/calendar?subject=${encodeURIComponent(subject)}` : "/calendar"} className="text-[12.5px] text-ink-3 transition-colors hover:text-band">
+          <Link to={subject ? `/calendar?subject=${encodeURIComponent(subject)}` : "/calendar"} prefetch="intent" className="text-[12.5px] text-ink-3 transition-colors hover:text-band">
             月历视图 →
           </Link>
           {soon.length > 0 && (

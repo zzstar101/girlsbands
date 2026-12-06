@@ -7,6 +7,7 @@ import { ENTITIES } from "@girlsbands/industry/taxonomy";
 import { Link, useFetcher, useLoaderData, useLocation } from "react-router";
 import type { Route } from "./+types/seiyuu";
 import { edgeTtl, loadOr404 } from "../lib/api.server";
+import { loadClientCache, useSeedRouteCache } from "../lib/client-cache";
 import { listPath, pageMeta } from "../lib/seo";
 import { PhoneBar } from "../components/shell/PhoneBar";
 import type { Screen } from "../components/shell/screens";
@@ -34,6 +35,10 @@ export async function loader({ request }: Route.LoaderArgs) {
   const q = readQuery(new URL(request.url).searchParams);
   const data = await loadOr404<SeiyuuResponse>(listPath("/api/site/seiyuu", q), { signal: request.signal });
   return { data };
+}
+
+export async function clientLoader({ request, serverLoader }: Route.ClientLoaderArgs) {
+  return loadClientCache(request, serverLoader, 30_000);
 }
 
 export function meta({ loaderData }: Route.MetaArgs) {
@@ -162,7 +167,9 @@ export default function SeiyuuRoute() {
 }
 
 function SeiyuuPage() {
-  const { data } = useLoaderData<typeof loader>();
+  const loaded = useLoaderData<typeof loader>();
+  useSeedRouteCache(loaded, 30_000);
+  const { data } = loaded;
   const { band, account } = data.filters;
   const key = `${band ?? ""}|${account ?? ""}`;
   const { posts, cursor, loading, more } = useEndless(data, key);

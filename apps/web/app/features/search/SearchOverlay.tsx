@@ -7,34 +7,9 @@ import type { HotResponse, TopicsResponse } from "@girlsbands/contracts/site";
 import { IconClose, IconSearch } from "../../components/icons";
 import { addRecentSearch, clearRecentSearches, useRecentSearches } from "../../lib/local-state";
 import { useModal } from "../../components/ui/modal";
+import { isSearchOpen, openSearch, registerSearchDom, searchOpenedAt, searchOpener, setSearchOpen, subscribeSearch } from "./search-bus";
 
-// One overlay for the whole site, opened from any bar.
-let overlay: HTMLDivElement | null = null;
-let field: HTMLInputElement | null = null;
-const opener: { current: HTMLElement | null } = { current: null };
-let open = false;
-let openedAt = "default";
-const listeners = new Set<() => void>();
-const subscribe = (l: () => void) => {
-  listeners.add(l);
-  return () => listeners.delete(l);
-};
-function setOpen(next: boolean) {
-  open = next;
-  for (const l of listeners) l();
-}
-
-/** Opens the search over the page; call it from the tap itself so the keyboard comes up. */
-export function openSearch(query = "", trigger?: HTMLElement) {
-  if (!open) opener.current = trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
-  openedAt = (window.history.state as { key?: string } | null)?.key ?? "default";
-  if (overlay && field) {
-    overlay.inert = false; // closed, it is inert, and nothing inside an inert overlay takes focus
-    field.value = query;
-    field.focus({ preventScroll: true });
-  }
-  setOpen(true);
-}
+export { openSearch };
 
 type TopicLink = Pick<TopicsResponse["topics"][number], "slug" | "name" | "group">;
 
@@ -55,7 +30,7 @@ function loadSuggestions() {
 const RANK_COLOR = ["text-rank-1", "text-rank-2", "text-rank-3"];
 
 export function SearchOverlay() {
-  const shown = useSyncExternalStore(subscribe, () => open, () => false);
+  const shown = useSyncExternalStore(subscribeSearch, isSearchOpen, () => false);
   const panel = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
   // The field is uncontrolled: openSearch() fills and focuses it inside the tap, before React renders.
@@ -65,15 +40,13 @@ export function SearchOverlay() {
   const { key } = useLocation();
   const [more, setMore] = useState<Awaited<ReturnType<typeof loadSuggestions>> | null>(null);
 
-  useModal({ open: shown, panel, initialFocus: input, returnFocus: opener, onClose: close });
+  useModal({ open: shown, panel, initialFocus: input, returnFocus: searchOpener, onClose: close });
 
   useEffect(() => {
-    overlay = panel.current;
-    field = input.current;
+    registerSearchDom(panel.current, input.current);
     return () => {
-      overlay = null;
-      field = null;
-      setOpen(false);
+      registerSearchDom(null, null);
+      setSearchOpen(false);
     };
   }, []);
 
@@ -93,15 +66,15 @@ export function SearchOverlay() {
 
   // Leaving for the results (or anywhere) closes the search.
   useEffect(() => {
-    if (navigation.state === "loading" && open) close();
+    if (navigation.state === "loading" && isSearchOpen()) close();
   }, [navigation.state]);
   useEffect(() => {
-    if (openedAt !== key && open) close();
+    if (searchOpenedAt() !== key && isSearchOpen()) close();
   }, [key]);
 
   function close() {
     input.current?.blur();
-    setOpen(false);
+    setSearchOpen(false);
   }
 
   const subjects = (more?.topics ?? []).filter((t) => t.group === "band" || t.group === "company").slice(0, 6);
