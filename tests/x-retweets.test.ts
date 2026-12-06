@@ -26,7 +26,8 @@ const retweet = {
 
 test("searches ask for native retweets, within the shard length budget", () => {
   assert.ok(shardQuery(["a", "b"]).endsWith(" include:nativeretweets"));
-  assert.ok(shardQuery(["a"], ["a"]).endsWith("filter:self_threads) include:nativeretweets"));
+  assert.equal(shardQuery(["a", "b"], ["a", "b"]), "(from:a OR from:b) (-filter:replies OR filter:self_threads) include:nativeretweets");
+  assert.equal(shardQuery(["a", "b"], ["a"]), "(from:a OR from:b) -filter:replies include:nativeretweets", "a mixed shard cannot express self threads and keeps plain posts");
 });
 
 test("a retweet is stored as the original post, marked with who retweeted it", () => {

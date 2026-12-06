@@ -240,7 +240,8 @@ export const SHARDABLE_SQL = "^from:[A-Za-z0-9_]{1,15} -filter:replies$";
 const RETWEETS = " include:nativeretweets";
 /** SocialData refuses queries over 512 characters; the since_id watermark takes about 30 of them. */
 const SHARD_QUERY_MAX = 470;
-const SHARD_MAX_ACCOUNTS = 24;
+/** Keep the 9–10 account size the shards already use; longer self-thread queries approach SocialData's 512-character limit. */
+const SHARD_MAX_ACCOUNTS = 10;
 
 /** The account a source reads, when it can share a search: a plain query and a watermark already set. */
 export function shardHandle(s: Pick<SourceRow, "kind" | "config" | "cursor">): string | null {
@@ -255,9 +256,12 @@ export function selfThreadHandle(s: Pick<SourceRow, "config">): string | null {
 }
 
 export function shardQuery(handles: string[], selfThreads: string[] = []): string {
-  const posts = `(${handles.map((h) => `from:${h}`).join(" OR ")}) -filter:replies`;
+  const posts = `(${handles.map((h) => `from:${h}`).join(" OR ")})`;
   const own = handles.filter((h) => selfThreads.includes(h));
-  return (own.length ? `(${posts} OR (${own.map((h) => `from:${h}`).join(" OR ")}) filter:self_threads)` : posts) + RETWEETS;
+  // `filter:self_threads` only works as a branch beside `-filter:replies` under one `from:` group.
+  // Repeating the account group in a second OR branch returns nothing from SocialData.
+  if (own.length === handles.length) return `${posts} (-filter:replies OR filter:self_threads)${RETWEETS}`;
+  return `${posts} -filter:replies${RETWEETS}`;
 }
 
 export interface XShard {
@@ -272,17 +276,22 @@ export interface XShard {
  * accounts stay together between runs; a source added or removed shifts only the shards after it.
  */
 export function planXShards(sources: Array<Pick<SourceRow, "id" | "kind" | "config" | "cursor" | "participation_mode">>): XShard[] {
-  const byMode = new Map<string, Array<{ id: string; handle: string; selfThread: boolean }>>();
+  const groups = new Map<string, { mode: string; list: Array<{ id: string; handle: string; selfThread: boolean }> }>();
   for (const s of sources) {
     const handle = shardHandle(s);
-    if (handle) byMode.set(s.participation_mode, [...(byMode.get(s.participation_mode) ?? []), { id: s.id, handle, selfThread: !!selfThreadHandle(s) }]);
+    if (!handle) continue;
+    const selfThread = !!selfThreadHandle(s);
+    const groupKey = `${s.participation_mode}:${selfThread ? "threads" : "plain"}`;
+    const group = groups.get(groupKey) ?? { mode: s.participation_mode, list: [] };
+    group.list.push({ id: s.id, handle, selfThread });
+    groups.set(groupKey, group);
   }
   const shards: XShard[] = [];
-  for (const [mode, list] of [...byMode].sort(([a], [b]) => a.localeCompare(b))) {
+  for (const [groupKey, { mode, list }] of [...groups].sort(([a], [b]) => a.localeCompare(b))) {
     list.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     let current: typeof list = [];
     const close = () => {
-      if (current.length) shards.push({ mode, sourceIds: current.map((c) => c.id), key: `${mode}:${sha256(current.map((c) => c.id).join(",")).slice(0, 12)}` });
+      if (current.length) shards.push({ mode, sourceIds: current.map((c) => c.id), key: `${groupKey}:${sha256(current.map((c) => c.id).join(",")).slice(0, 12)}` });
       current = [];
     };
     for (const s of list) {

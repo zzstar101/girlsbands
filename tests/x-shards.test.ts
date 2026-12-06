@@ -79,7 +79,7 @@ test("shards keep to the query length and account limits, per participation mode
   for (const s of shards) {
     const handles = s.sourceIds.map((id) => /handle_\d+/.exec(long.find((l) => l.id === id)!.config.query)![0]);
     assert.ok(shardQuery(handles, s.sourceIds.map((id) => selfThreadHandle(long.find((l) => l.id === id)!)).filter((h): h is string => h !== null)).length <= 470, "room is left for the since_id watermark under 512 characters");
-    assert.ok(s.sourceIds.length <= 24);
+    assert.ok(s.sourceIds.length <= 10);
     assert.ok(s.sourceIds.every((id) => long.find((l) => l.id === id)!.participation_mode === s.mode), "modes are not mixed");
   }
   assert.deepEqual(planXShards([...long].reverse()).map((s) => s.key), shards.map((s) => s.key), "the same sources give the same shards");
@@ -160,11 +160,15 @@ test("due accounts are scheduled by shard, not one by one", async () => {
 test("verified publishers include self-thread announcements in both single and shared searches", async () => {
   await sql`UPDATE sources SET config = config || '{"publisherRole":"organization"}'::jsonb,
     cursor = (cursor - 'lastOkAt') || ${sql.json({ lastTweetId: String(WATERMARK - 8n) })} WHERE id = ${IDS[0]!}`;
+  const rows = await sql<Array<{ id: string; kind: "x_search"; config: { query: string; publisherRole?: string }; cursor: { lastTweetId: string }; participation_mode: "editorial" }>>`
+    SELECT id, kind, config, cursor, participation_mode FROM sources WHERE id IN ${sql(IDS)}`;
+  const planned = planXShards(rows);
+  const threadShard = planned.find((s) => s.sourceIds.includes(IDS[0]!))!;
+  assert.deepEqual(threadShard.sourceIds, [IDS[0]!], "a verified publisher does not share a query with unverified accounts");
+  assert.match(threadShard.key, /:threads:/);
   const before = queries.length;
-  await collectXShard(`editorial:self-threads-${T}`, IDS);
-  const q = queries[before]!;
-  assert.ok(q.includes(`OR (from:${HANDLES[0]}) filter:self_threads)`), "only the verified publisher gets thread continuations");
-  assert.ok(q.includes(`(from:${HANDLES[0]} OR from:${HANDLES[1]} OR from:${HANDLES[2]}) -filter:replies`));
+  await collectXShard(threadShard.key, threadShard.sourceIds);
+  assert.ok(queries[before]!.startsWith(`(from:${HANDLES[0]}) (-filter:replies OR filter:self_threads)`), queries[before]);
   const [source] = await sql`SELECT * FROM sources WHERE id = ${IDS[0]!}`;
   const singleBefore = queries.length;
   await fetchXSearch(source as Parameters<typeof fetchXSearch>[0]);
