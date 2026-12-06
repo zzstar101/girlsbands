@@ -51,9 +51,9 @@ function PosterWall({ cards }: { cards: TimelineCard[] }) {
     {posters.map(({ item }, i) => {
       const c = item.cover!, ar = ars[i]!, sl = slots[i]!;
       const [side, pos] = sl.x.split(": ") as ["left" | "right", string];
-      return <Link key={item.id} to={`/items/${item.id}`} className={`poster-slot${ar > 1.1 ? " wide" : ""}`} title={item.title}
+      return <Link key={item.id} to={`/items/${item.id}`} prefetch="intent" className={`poster-slot${ar > 1.1 ? " wide" : ""}`} title={item.title}
         style={{ "--c": accent(item.subjects), "--ar": ar, "--rot": `${sl.rot}deg`, "--z": sl.z, [side]: pos, top: sl.top, width: `${sl.w}%` } as CSSProperties}>
-        <img src={c.url} srcSet={c.srcSet} sizes="240px" alt="" loading="lazy"
+        <img src={c.url} srcSet={c.srcSet} sizes="240px" alt="" loading="eager" decoding="async" fetchPriority={i === 0 ? "high" : undefined}
           ref={(im) => { if (im?.complete) measure(item.id, im); }} onLoad={(e) => measure(item.id, e.currentTarget)} />
         <span className="poster-cap"><b>{bandOf(item.subjects)?.label}</b>{item.title}</span>
       </Link>;
@@ -68,7 +68,7 @@ function BigTicket({ home }: { home: HomeResponse }) {
   if (!item) return <p className="hs-empty">未来 30 天暂无已收录日程。</p>;
   const band = bandOf(item.subjects);
   const left = daysAway(item.day, home.deadlines.from);
-  return <Link to={`/items/${item.itemId}`} className="hs-ticket" style={{ "--c": band?.accent ?? "var(--pink)" } as CSSProperties}>
+  return <Link to={`/items/${item.itemId}`} prefetch="intent" className="hs-ticket" style={{ "--c": band?.accent ?? "var(--pink)" } as CSSProperties}>
     <div className="bt-main">
       <div className="bt-top"><span>ADMIT ONE</span><span>{DEADLINE_LABELS[item.kind].label}</span><span>NO. {item.itemId.slice(0, 6).toUpperCase()}</span></div>
       <div className="bt-band">{band?.label ?? "LIVE"}</div>
@@ -92,7 +92,7 @@ function Setlist({ cards, today }: { cards: TimelineCard[]; today: string }) {
       const encore = i === songs.length - 1 && songs.length > 3;
       return <li key={item.id} className={encore ? "encore" : ""} style={{ "--c": accent(item.subjects) } as CSSProperties}>
         <span className="no">{encore ? "EN" : String(i + 1).padStart(2, "0")}</span>
-        <Link to={`/items/${item.id}`}>{item.title}</Link>
+        <Link to={`/items/${item.id}`} prefetch="intent">{item.title}</Link>
       </li>;
     })}</ol>
   </div>;
@@ -125,9 +125,9 @@ function MonthCal({ home }: { home: HomeResponse }) {
     <div className="cal-detail">
       {shown ? <>
         <div className="cal-when"><b>{md(shown)}</b> 周{weekday(shown)}</div>
-        <ul>{(byDay.get(shown) ?? []).slice(0, 3).map((it, i) => <li key={i}><Link to={`/items/${it.itemId}`}><span className={`k ${TONE[it.kind] ?? "etc"}`}>{DEADLINE_LABELS[it.kind].label}</span>{it.title}</Link></li>)}</ul>
+        <ul>{(byDay.get(shown) ?? []).slice(0, 3).map((it, i) => <li key={i}><Link to={`/items/${it.itemId}`} prefetch="intent"><span className={`k ${TONE[it.kind] ?? "etc"}`}>{DEADLINE_LABELS[it.kind].label}</span>{it.title}</Link></li>)}</ul>
       </> : <p className="hs-empty">五周内暂无日程。</p>}
-      <div className="cal-legend"><span><i className="ev" />演出</span><span><i className="sale" />开卖/发售</span><span><i className="due" />截止</span><Link to="/deadlines">全部日程 →</Link></div>
+      <div className="cal-legend"><span><i className="ev" />演出</span><span><i className="sale" />开卖/发售</span><span><i className="due" />截止</span><Link to="/deadlines" prefetch="intent">全部日程 →</Link></div>
     </div>
   </div>;
 }

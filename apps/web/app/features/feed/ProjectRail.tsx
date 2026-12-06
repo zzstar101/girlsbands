@@ -10,7 +10,7 @@ export function ProjectRail({ className = "", projects }: { className?: string; 
     const subject = subjectOfId(id)!;
     const bands = seriesOf(id).filter((member) => ENTITIES[member]?.kind === 'band');
     const info = projects?.[id];
-    return <Link key={id} to={`/topics/${id}`} className="poster" style={{ '--c': subject.accent } as CSSProperties}>
+    return <Link key={id} to={`/topics/${id}`} prefetch="intent" className="poster" style={{ '--c': subject.accent } as CSSProperties}>
       <span className="p-top"><span className="meta">PROJECT 0{i + 1}</span><span className="meta">{bands.length} 支乐队</span></span>
       <span className="logo"><BandLogo id={id} /></span><span className="sr-only">{subject.label}</span>
       <span className="latest">{info?.latest?.title ?? '暂无近 7 天消息，查看企划归档'}</span>

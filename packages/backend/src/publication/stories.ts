@@ -96,30 +96,35 @@ export async function loadStoryDetail(storyId: number, now = new Date()): Promis
   const content = await storyContent(storyId, now);
   if (!content) return null;
   const { s, reports, developments, latestReport, firstReportAt } = content;
-  const [why] = await sql<{ p48: number; p6: number; r24: number }[]>`
-    WITH cs AS (SELECT * FROM ${currentSignals()} c WHERE story_id = ${storyId} AND observed_at <= ${now})
-    SELECT count(DISTINCT participant_key) FILTER (WHERE observed_at > ${now}::timestamptz - interval '48 hours') AS p48,
-           count(DISTINCT participant_key) FILTER (WHERE observed_at > ${now}::timestamptz - interval '6 hours'
-             AND participant_key NOT IN (SELECT participant_key FROM cs x WHERE x.observed_at <= ${now}::timestamptz - interval '6 hours')) AS p6,
-           count(*) FILTER (WHERE kind = 'editorial' AND observed_at > ${now}::timestamptz - interval '24 hours') AS r24
-    FROM cs`;
-  const ranking = await latestHotRanking();
-  const entry = ranking?.entries.find((e) => e.storyId === storyId) ?? null;
-  // Only hours observed in full are drawn (the chart leaves a gap otherwise), over one comparable group.
-  const heat = await heatSeries(storyId, now);
-  // Complete when none of the sources behind the last 48 hours' participants is behind on collection.
-  const behind = behindSources(await sourceClocks(), now.getTime(), true);
-  const [partial] = behind.length
-    ? await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM ${currentSignals()} cs WHERE story_id = ${storyId} AND source_id = ANY(${behind}::text[])
-                                  AND observed_at > ${now}::timestamptz - interval '48 hours' AND observed_at <= ${now}`
-    : [{ n: 0 }];
-  const [related, topics, texts, dates, live, release, cover] = await Promise.all([
-    relatedStories(storyId, now), topicsOfStory(storyId, now), storyTexts([storyId], now),
+  const [whyRows, ranking, heat, partial, related, topics, texts, dates, live, release, cover] = await Promise.all([
+    sql<{ p48: number; p6: number; r24: number }[]>`
+      WITH cs AS (SELECT * FROM ${currentSignals()} c WHERE story_id = ${storyId} AND observed_at <= ${now})
+      SELECT count(DISTINCT participant_key) FILTER (WHERE observed_at > ${now}::timestamptz - interval '48 hours') AS p48,
+             count(DISTINCT participant_key) FILTER (WHERE observed_at > ${now}::timestamptz - interval '6 hours'
+               AND participant_key NOT IN (SELECT participant_key FROM cs x WHERE x.observed_at <= ${now}::timestamptz - interval '6 hours')) AS p6,
+             count(*) FILTER (WHERE kind = 'editorial' AND observed_at > ${now}::timestamptz - interval '24 hours') AS r24
+      FROM cs`,
+    latestHotRanking(),
+    // Only hours observed in full are drawn (the chart leaves a gap otherwise), over one comparable group.
+    heatSeries(storyId, now),
+    // Complete when none of the sources behind the last 48 hours' participants is behind on collection.
+    sourceClocks().then(async (clocks) => {
+      const behind = behindSources(clocks, now.getTime(), true);
+      if (!behind.length) return { n: 0 };
+      const [row] = await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM ${currentSignals()} cs WHERE story_id = ${storyId} AND source_id = ANY(${behind}::text[])
+                                    AND observed_at > ${now}::timestamptz - interval '48 hours' AND observed_at <= ${now}`;
+      return row ?? { n: 0 };
+    }),
+    relatedStories(storyId, now),
+    topicsOfStory(storyId, now),
+    storyTexts([storyId], now),
     upcomingDeadlines(now, { storyId, horizonDays: 365, limit: 60 }),
     liveRefForStory(storyId, now),
     releaseOfStory(storyId, now),
     coverOfStory(storyId, now),
   ]);
+  const why = whyRows[0];
+  const entry = ranking?.entries.find((e) => e.storyId === storyId) ?? null;
   const text = texts.get(storyId)!;
   // Shown beside the latest development, so its time; without one, the timeline's newest report.
   const latestAt = text.latest?.at ?? latestReport.at;

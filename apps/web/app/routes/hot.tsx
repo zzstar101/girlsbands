@@ -2,6 +2,7 @@ import { Link, useLoaderData } from "react-router";
 import type { HotEntryView, HotResponse } from "@girlsbands/contracts/site";
 import { subjectAfter, withSubject } from "@girlsbands/industry/site";
 import { edgeTtl, loadOr404 } from "../lib/api.server";
+import { loadClientCache, useSeedRouteCache } from "../lib/client-cache";
 import { pageMeta } from "../lib/seo";
 import { monthDayTime } from "../lib/format";
 import { Badge } from "../components/ui/Badge";
@@ -17,6 +18,10 @@ export const handle: Screen = { home: "featured", name: "热点" };
 
 export async function loader({ request }: { request: Request }) {
   return { hot: await loadOr404<HotResponse>("/api/site/hot", { signal: request.signal }) };
+}
+
+export async function clientLoader({ request, serverLoader }: { request: Request; serverLoader: () => Promise<{ hot: HotResponse }> }) {
+  return loadClientCache(request, serverLoader, 60_000);
 }
 
 export function meta() {
@@ -235,7 +240,9 @@ function showMethod() {
 }
 
 export default function HotPage() {
-  const { hot } = useLoaderData<typeof loader>();
+  const loaded = useLoaderData<typeof loader>();
+  useSeedRouteCache(loaded, 60_000);
+  const { hot } = loaded;
   const [lead, ...rest] = hot.entries;
   const runners = rest.slice(0, 2);
   const others = rest.slice(2);

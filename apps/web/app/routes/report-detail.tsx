@@ -3,6 +3,7 @@ import type { Route } from "./+types/report-detail";
 import type { ReportDetail, ReportNavigationResponse, ReportKind } from "@girlsbands/contracts/site";
 import { SITE, subjectAfter, withSubject } from "@girlsbands/industry/site";
 import { apiGet, edgeTtl, loadOr404 } from "../lib/api.server";
+import { loadClientCache, useSeedRouteCache } from "../lib/client-cache";
 import { pageMeta, reportLd, titled } from "../lib/seo";
 import { beijingDate } from "@girlsbands/contracts/time";
 import { ReportLayout } from "../features/report/ReportLayout";
@@ -29,6 +30,10 @@ export async function loader({ request, params }: Route.LoaderArgs) {
   return { report, index, today: beijingDate(Date.now()) };
 }
 
+export async function clientLoader({ request, serverLoader }: Route.ClientLoaderArgs) {
+  return loadClientCache(request, serverLoader, 60_000);
+}
+
 export function meta({ loaderData }: Route.MetaArgs) {
   if (!loaderData) return [{ title: titled("报告不存在") }, { name: "robots", content: "noindex" }];
   const r = loaderData.report;
@@ -49,7 +54,9 @@ export function headers() {
 }
 
 export default function ReportDetailPage() {
-  const { report, index, today } = useLoaderData<typeof loader>();
+  const loaded = useLoaderData<typeof loader>();
+  useSeedRouteCache(loaded, 60_000);
+  const { report, index, today } = loaded;
   return (
     <ReportLayout kind={report.kind} index={index} current={report.key} today={today} outline={reportOutline(report)}>
       <ReportPaper report={report} index={index} />

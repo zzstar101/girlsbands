@@ -4,6 +4,7 @@ import { TABS, tabForPath, type TabKey } from "./nav";
 import { noteScreen, rememberedTab, useScreen } from "./screens";
 import { markBack } from "./transitions";
 import { useChangelogDot } from "./Sidebar";
+import { clearClientCache } from "../../lib/client-cache";
 
 const subscribe = () => () => {};
 const serverTab = () => null;
@@ -54,6 +55,7 @@ export function TabBar({ changelogVersion, urgent = false }: { changelogVersion:
                   const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
                   window.scrollTo({ top: 0, behavior: reduce ? "auto" : "smooth" });
                 } else if (revalidator.state === "idle") {
+                  clearClientCache();
                   void revalidator.revalidate();
                 }
               }}

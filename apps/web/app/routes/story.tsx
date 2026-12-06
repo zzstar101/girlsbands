@@ -5,6 +5,7 @@ import type { StoryDetail, StoryReportView } from "@girlsbands/contracts/site";
 import { isLoudChange } from "@girlsbands/contracts/site";
 import { SITE } from "@girlsbands/industry/site";
 import { edgeTtl, loadOr404 } from "../lib/api.server";
+import { loadClientCache, useSeedRouteCache } from "../lib/client-cache";
 import { breadcrumbLd, pageMeta, titled } from "../lib/seo";
 import { beijingDate, beijingTime } from "@girlsbands/contracts/time";
 import { monthDay, monthDayTime, relativeTime } from "../lib/format";
@@ -28,6 +29,10 @@ export const handle: Screen = { home: "featured" };
 export async function loader({ params, request }: Route.LoaderArgs) {
   const story = await loadOr404<StoryDetail>(`/api/site/stories/${encodeURIComponent(params.publicId)}`, { signal: request.signal, merged: (id) => `/story/${id}` });
   return { story };
+}
+
+export async function clientLoader({ request, serverLoader }: Route.ClientLoaderArgs) {
+  return loadClientCache(request, serverLoader, 60_000);
 }
 
 export function meta({ loaderData }: Route.MetaArgs) {
@@ -159,7 +164,9 @@ type Order = "desc" | "asc";
 const viewCache = sessionCache<{ savedAt: number; filter: Filter; order: Order }>("girlsbands:story-view:", 30 * 60 * 1000);
 
 export default function StoryPage() {
-  const { story } = useLoaderData<typeof loader>();
+  const loaded = useLoaderData<typeof loader>();
+  useSeedRouteCache(loaded, 60_000);
+  const { story } = loaded;
   const entry = useLocation().key;
   const [filter, setFilter] = useState<Filter>(() => viewCache.peek(entry)?.filter ?? "all");
   const [order, setOrder] = useState<Order>(() => viewCache.peek(entry)?.order ?? "desc");

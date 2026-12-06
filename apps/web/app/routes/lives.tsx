@@ -6,6 +6,7 @@ import { ENTITIES } from "@girlsbands/industry/taxonomy";
 import { Link, useLoaderData } from "react-router";
 import type { Route } from "./+types/lives";
 import { edgeTtl, loadOr404 } from "../lib/api.server";
+import { loadClientCache, useSeedRouteCache } from "../lib/client-cache";
 import { listPath, pageMeta } from "../lib/seo";
 import { monthDay, weekdayShort } from "../lib/format";
 import { PhoneBar } from "../components/shell/PhoneBar";
@@ -39,6 +40,10 @@ function href(q: { band: string | null; month: string | null }) {
 export async function loader({ request }: Route.LoaderArgs) {
   const q = readQuery(new URL(request.url).searchParams);
   return await loadOr404<LiveCalendarResponse>(listPath("/api/site/lives", q), { signal: request.signal });
+}
+
+export async function clientLoader({ request, serverLoader }: Route.ClientLoaderArgs) {
+  return loadClientCache(request, serverLoader, 60_000);
 }
 
 export function meta({ loaderData, location }: Route.MetaArgs) {
@@ -104,9 +109,9 @@ function MonthGrid({ data, q }: { data: LiveCalendarResponse; q: { band: string 
   return (
     <section aria-labelledby="live-month" className="card mb-5 p-3 sm:p-4 lg:p-5">
       <div className="mb-3 flex items-center justify-between">
-        <Link to={href({ band: q.band, month: shiftMonth(month, -1) })} replace preventScrollReset aria-label="上个月" className={arrow}><IconChevronLeft size={18} /></Link>
+        <Link to={href({ band: q.band, month: shiftMonth(month, -1) })} replace prefetch="intent" preventScrollReset aria-label="上个月" className={arrow}><IconChevronLeft size={18} /></Link>
         <h2 id="live-month" className="num text-[16px] font-semibold text-ink">{monthLabel(month)}</h2>
-        <Link to={href({ band: q.band, month: shiftMonth(month, 1) })} replace preventScrollReset aria-label="下个月" className={arrow}><IconChevronRight size={18} /></Link>
+        <Link to={href({ band: q.band, month: shiftMonth(month, 1) })} replace prefetch="intent" preventScrollReset aria-label="下个月" className={arrow}><IconChevronRight size={18} /></Link>
       </div>
       <div className="grid grid-cols-7 text-center text-[11.5px] text-ink-4">
         {WEEKDAYS.map((w, i) => <div key={w} className={`pb-1.5 ${i >= 5 ? "text-accent" : ""}`}>{w}</div>)}
@@ -188,6 +193,7 @@ function LiveRow({ live }: { live: LiveEventSummary }) {
 
 export default function LivesRoute() {
   const data = useLoaderData<typeof loader>();
+  useSeedRouteCache(data, 60_000);
   const q = { band: data.band, month: null as string | null };
   const active = data.band ?? "all";
   const band = data.band ? ENTITIES[data.band] : null;

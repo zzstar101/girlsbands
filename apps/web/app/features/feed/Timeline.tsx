@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigation } from "react-router";
 import { Collapse } from "../../components/ui/Presence";
-import type { TimelineCard, TimelineFilters, TimelineResponse, DeadlinesResponse } from "@girlsbands/contracts/site";
+import type { TimelineCard, TimelineFilters, TimelineResponse, DeadlinesResponse, DeadlineView } from "@girlsbands/contracts/site";
 import { FeedItem } from "./FeedItem";
 import { IconChevronDown } from "../../components/icons";
 import { RingMark } from "../../components/Logo";
@@ -31,10 +31,12 @@ function fromResponse(r: TimelineResponse): ListState {
   return { version: 2, cards: r.cards, nextCursor: r.nextCursor, dayCounts: r.dayCounts, collapsed: [], batches: 1 };
 }
 
+const EN_WEEKDAYS = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"] as const;
+
 /** Date as a printed headline; folding remains available on every screen. */
 export function DayHeader({ day, today, count, collapsed, onToggle, aside }: { day: string; today: string; count: number | null; collapsed?: boolean; onToggle?: () => void; aside?: React.ReactNode }) {
   const date = day.slice(5).replace('-', '.');
-  const weekday = new Date(`${day}T12:00:00Z`).toLocaleDateString('en-US', { timeZone: 'UTC', weekday: 'short' }).toUpperCase();
+  const weekday = EN_WEEKDAYS[new Date(`${day}T12:00:00Z`).getUTCDay()] ?? "";
   return <div className="day flyer-day">
     {onToggle ? <button type="button" aria-expanded={!collapsed} aria-label={`${collapsed ? '展开' : '收起'}${monthDay(day)}`} onClick={onToggle} className="date">{date}</button> : <time dateTime={day} className="date">{date}</time>}
     <span className="wk">{weekday}</span>{day === today && <span className="today">今天</span>}<span className="rule" aria-hidden="true" />
@@ -199,8 +201,21 @@ export function Timeline({ initial, filters, dates }: { initial: TimelineRespons
     return out;
   }, [state.cards]);
 
-  const toggleDay = (day: string) =>
-    setState((s) => ({ ...s, collapsed: s.collapsed.includes(day) ? s.collapsed.filter((d) => d !== day) : [...s.collapsed, day] }));
+  const deadlineByItem = useMemo(() => {
+    const map = new Map<string, DeadlineView>();
+    if (!dates) return map;
+    for (const day of dates.days) {
+      for (const item of day.items) {
+        if (!map.has(item.itemId)) map.set(item.itemId, item);
+      }
+    }
+    return map;
+  }, [dates]);
+
+  const collapsedSet = useMemo(() => new Set(state.collapsed), [state.collapsed]);
+
+  const toggleDay = useCallback((day: string) =>
+    setState((s) => ({ ...s, collapsed: s.collapsed.includes(day) ? s.collapsed.filter((d) => d !== day) : [...s.collapsed, day] })), []);
 
   let order = 0;
   return (
@@ -212,7 +227,7 @@ export function Timeline({ initial, filters, dates }: { initial: TimelineRespons
       )}
 
       {days.map(({ day, cards }) => {
-        const collapsed = state.collapsed.includes(day);
+        const collapsed = collapsedSet.has(day);
         const count = state.dayCounts[day] ?? cards.length;
         return (
           <section key={day} aria-label={day} className="lg:mb-1">
@@ -224,7 +239,7 @@ export function Timeline({ initial, filters, dates }: { initial: TimelineRespons
                     const delay = fresh ? Math.min(order++, 10) * 40 : 0;
                     return (
                       <TimelineSlot key={c.key} dataKey={c.key} at={c.anchorAt} fresh={fresh} delay={delay}>
-                        <FeedItem item={c.item} group={c.group} filters={filters} read={readSet.has(c.item.id)} onOpen={markRead} at={c.anchorAt} deadline={dates?.days.flatMap((d) => d.items).find((d) => d.itemId === c.item.id)} deadlineFrom={dates?.from} headliner={c.headliner} change={c.change} />
+                        <FeedItem item={c.item} group={c.group} filters={filters} read={readSet.has(c.item.id)} onOpen={markRead} at={c.anchorAt} deadline={deadlineByItem.get(c.item.id)} deadlineFrom={dates?.from} headliner={c.headliner} change={c.change} />
                       </TimelineSlot>
                     );
                   })}

@@ -4,6 +4,7 @@ import type { MemberSummary, MembersResponse } from "@girlsbands/contracts/site"
 import { Link, useLoaderData } from "react-router";
 import type { Route } from "./+types/members";
 import { edgeTtl, loadOr404 } from "../lib/api.server";
+import { loadClientCache, useSeedRouteCache } from "../lib/client-cache";
 import { pageMeta } from "../lib/seo";
 import { PhoneBar } from "../components/shell/PhoneBar";
 import type { Screen } from "../components/shell/screens";
@@ -20,6 +21,10 @@ export function headers() {
 export async function loader({ request }: Route.LoaderArgs) {
   const data = await loadOr404<MembersResponse>("/api/site/members", { signal: request.signal });
   return { data };
+}
+
+export async function clientLoader({ request, serverLoader }: Route.ClientLoaderArgs) {
+  return loadClientCache(request, serverLoader, 60_000);
 }
 
 export function meta() {
@@ -70,7 +75,9 @@ function BandBlock({ band }: { band: MembersResponse["groups"][number]["bands"][
 }
 
 export default function MembersRoute() {
-  const { data } = useLoaderData<typeof loader>();
+  const loaded = useLoaderData<typeof loader>();
+  useSeedRouteCache(loaded, 60_000);
+  const { data } = loaded;
   const total = data.groups.reduce((n, g) => n + g.bands.reduce((k, b) => k + b.members.length, 0), 0);
   return (
     <div className="pb-8">

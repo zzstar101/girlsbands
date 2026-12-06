@@ -40,6 +40,9 @@ const NAMED_CLOCKS: ReadonlyArray<[Timezone, RegExp]> = [
 /** 「現地時間」 and its siblings: the clock of the place the show is held in. */
 const LOCAL_CLOCK = /現地時間|現地時刻|现地时间|当地时间|當地時間|local time/i;
 
+/** Fast pre-check so rows without any clock wording skip all 11 regexes and Set allocations. */
+const ANY_CLOCK_HINT = /時間|时间|時刻|JST|HKT|KST|SGT|WIB|PHT|local time/i;
+
 /**
  * The clock a piece of announcement text says its times are on, or null when it says nothing. A named
  * clock is that clock; 「現地時間」 is `localZone` (the show's own place) when one is known. Two
@@ -47,9 +50,14 @@ const LOCAL_CLOCK = /現地時間|現地時刻|现地时间|当地时间|當地�
  * extracted time is on, so they say nothing.
  */
 export function statedTimezone(text: string, localZone: Timezone | null): Timezone | null {
-  const named = new Set(NAMED_CLOCKS.filter(([, pattern]) => pattern.test(text)).map(([zone]) => zone));
-  if (named.size === 1) return [...named][0]!;
-  if (named.size > 1) return null;
+  if (!text || !ANY_CLOCK_HINT.test(text)) return null;
+  let found: Timezone | null = null;
+  for (const [zone, pattern] of NAMED_CLOCKS) {
+    if (!pattern.test(text)) continue;
+    if (found !== null && found !== zone) return null;
+    found = zone;
+  }
+  if (found !== null) return found;
   return localZone && LOCAL_CLOCK.test(text) ? localZone : null;
 }
 

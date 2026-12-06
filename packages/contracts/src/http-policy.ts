@@ -52,8 +52,13 @@ export interface RedirectDecision {
   headers: Record<string, string>;
 }
 
+const COMPILED_REDIRECTS = REDIRECTS.map((rule) => ({
+  rule,
+  re: rule.match === "regex" ? new RegExp(rule.path) : null,
+}));
+
 export function resolveRedirect(pathname: string, search: string): RedirectDecision | null {
-  for (const rule of REDIRECTS) {
+  for (const { rule, re } of COMPILED_REDIRECTS) {
     let location: string | null = null;
     if (rule.match === "exact") {
       if (pathname !== rule.path) continue;
@@ -65,7 +70,7 @@ export function resolveRedirect(pathname: string, search: string): RedirectDecis
       if (!inTree) continue;
       location = rule.location ? rule.location.replace("*", pathname.slice(rule.path.length)) : null;
     } else {
-      const m = new RegExp(rule.path).exec(pathname);
+      const m = re!.exec(pathname);
       if (!m) continue;
       location = rule.location ? rule.location.replace(/\$(\d)/g, (_s, i: string) => m[Number(i)] ?? "") : null;
     }
@@ -87,6 +92,7 @@ export const OAUTH_PROBE_PATHS = [
   "/api/mcp/.well-known/oauth-authorization-server",
   "/api/mcp/.well-known/openid-configuration",
 ];
+export const OAUTH_PROBE_PATH_SET: ReadonlySet<string> = new Set(OAUTH_PROBE_PATHS);
 
 /**
  * Paths served by the api process; everything else is the web process. The web server proxies these to

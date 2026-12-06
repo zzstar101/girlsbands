@@ -11,7 +11,7 @@ import { ThemeSwitch } from "../../components/shell/ThemeSwitch";
 import { Wordmark } from "../../components/Logo";
 import { BarButton, PhoneBar } from "../../components/shell/PhoneBar";
 import { useFollows } from "../../lib/local-state";
-import { openSearch } from "../search/SearchOverlay";
+import { openSearch } from "../search/search-bus";
 
 /** Same page with some query parameters changed (paging state dropped). */
 function hrefWith(base: string, params: URLSearchParams, patch: Record<string, string | null>) {

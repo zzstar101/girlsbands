@@ -5,6 +5,7 @@ import type { PoolResponse } from "@girlsbands/contracts/site";
 import { SITE, subjectAfter } from "@girlsbands/industry/site";
 import { beijingTime } from "@girlsbands/contracts/time";
 import { edgeTtl, loadOr404 } from "../lib/api.server";
+import { loadClientCache, useSeedRouteCache } from "../lib/client-cache";
 import { filterParams, itemListLd, listPath, pageMeta, readFilters } from "../lib/seo";
 import { ActiveFilters, CategoryTabs, FeedBar, FollowToggle, SearchField } from "../features/feed/Filters";
 import { PillTabs } from "../components/ui/Tabs";
@@ -14,7 +15,7 @@ import { RingMark } from "../components/Logo";
 import { IconSearch } from "../components/icons";
 import { PhoneBar } from "../components/shell/PhoneBar";
 import { isPhone, type Screen } from "../components/shell/screens";
-import { openSearch } from "../features/search/SearchOverlay";
+import { openSearch } from "../features/search/search-bus";
 import { addRecentSearch } from "../lib/local-state";
 
 export const handle: Screen = { tab: "feed", name: "全部动态" };
@@ -40,6 +41,10 @@ export async function loader({ request }: Route.LoaderArgs) {
   // Past the last page of what there is: the last page, with the same search and filters.
   if (data.total > 0 && data.page > data.pageCount) throw redirect(pageHref(url.searchParams, data.pageCount));
   return { data };
+}
+
+export async function clientLoader({ request, serverLoader }: Route.ClientLoaderArgs) {
+  return loadClientCache(request, serverLoader, 30_000);
 }
 
 export function meta({ loaderData }: Route.MetaArgs) {
@@ -74,7 +79,9 @@ function pageHref(params: URLSearchParams, page: number) {
 }
 
 export default function AllPage() {
-  const { data } = useLoaderData<typeof loader>();
+  const loaded = useLoaderData<typeof loader>();
+  useSeedRouteCache(loaded, 30_000);
+  const { data } = loaded;
   const [params] = useSearchParams();
   const navigation = useNavigation();
   const f = data.filters;

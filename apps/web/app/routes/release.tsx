@@ -6,6 +6,7 @@ import type { ReleaseView } from "@girlsbands/contracts/site";
 import { SITE } from "@girlsbands/industry/site";
 import type { Route } from "./+types/release";
 import { edgeTtl, loadOr404 } from "../lib/api.server";
+import { loadClientCache, useSeedRouteCache } from "../lib/client-cache";
 import { breadcrumbLd, pageMeta, titled } from "../lib/seo";
 import { monthDay, relativeTime, weekdayShort } from "../lib/format";
 import { EDITION_KINDS, RELEASE_KINDS, SERIAL_KINDS, priceText, releaseProgress } from "../features/feed/releases";
@@ -24,6 +25,10 @@ export const handle: Screen = { home: "feed" };
 export async function loader({ params, request }: Route.LoaderArgs) {
   const release = await loadOr404<ReleaseView>(`/api/site/releases/${encodeURIComponent(params.publicId)}`, { signal: request.signal });
   return { release };
+}
+
+export async function clientLoader({ request, serverLoader }: Route.ClientLoaderArgs) {
+  return loadClientCache(request, serverLoader, 60_000);
 }
 
 export function meta({ loaderData }: Route.MetaArgs) {
@@ -53,7 +58,9 @@ export function headers() {
 }
 
 export default function ReleaseRoute() {
-  const { release } = useLoaderData<typeof loader>();
+  const loaded = useLoaderData<typeof loader>();
+  useSeedRouteCache(loaded, 60_000);
+  const { release } = loaded;
   const kind = RELEASE_KINDS[release.kind];
   const progress = releaseProgress(release.daysLeft);
   const subject = subjectOfId(release.subject);

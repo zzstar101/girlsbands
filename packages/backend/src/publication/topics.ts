@@ -1,4 +1,4 @@
-import { attachFeedDates } from "./feed-dates.ts";
+import { attachFeedDates, attachFeedDatesForIds } from "./feed-dates.ts";
 // Topics: stable slugs in three groups (subjects, directions, content forms), defined by the industry
 // pack (industry/topics.json) and read from there when the process starts. Which reports a topic takes
 // is one SQL predicate, `membership`: a direction or a form takes its tags; a subject (a company, a band,
@@ -40,6 +40,8 @@ export interface Topic {
   tags: string[];
   /** Companies: a title naming the company by any of its names (a PostgreSQL regular expression). */
   pattern: string | null;
+  /** Pre-compiled JS equivalent of `pattern` for fast in-process topic classification. */
+  patternRe: RegExp | null;
   /** Companies: what a whole search query may call it. */
   aliases: string[];
   /** Directions: a milestone's title uses one of these words (topic-chronicle.ts). */
@@ -81,20 +83,34 @@ const file = JSON.parse(readFileSync(path.join(REPO_ROOT, "industry/topics.json"
 
 export const TOPIC_GROUPS: TopicGroup[] = file.groups;
 
-export const TOPICS: Topic[] = file.topics.map((t) => ({
-  slug: t.slug,
-  name: t.name,
-  group: t.group,
-  definition: t.definition,
-  entityId: t.entityId ?? null,
-  tags: t.entityId ? entityTags(t.entityId) : (t.tags ?? []),
-  pattern: t.entityId ? titlePattern(t.name, t.entityId) : null,
-  aliases: t.entityId ? [t.slug, t.name, ...nameParts(t.name), ...(t.aliases ?? [])] : [],
-  terms: t.chronicleTerms?.length ? termPattern(t.chronicleTerms) : null,
-  orgNames: t.orgNames ?? [],
-}));
+export const TOPICS: Topic[] = file.topics.map((t) => {
+  const pattern = t.entityId ? titlePattern(t.name, t.entityId) : null;
+  return {
+    slug: t.slug,
+    name: t.name,
+    group: t.group,
+    definition: t.definition,
+    entityId: t.entityId ?? null,
+    tags: t.entityId ? entityTags(t.entityId) : (t.tags ?? []),
+    pattern,
+    patternRe: pattern ? new RegExp(pattern, "i") : null,
+    aliases: t.entityId ? [t.slug, t.name, ...nameParts(t.name), ...(t.aliases ?? [])] : [],
+    terms: t.chronicleTerms?.length ? termPattern(t.chronicleTerms) : null,
+    orgNames: t.orgNames ?? [],
+  };
+});
 
 const BY_SLUG = new Map(TOPICS.map((t, position) => [t.slug, { topic: t, position }]));
+/** Inverted index from tag -> matching topics (in topic order) for O(tags) classification. */
+const TOPICS_BY_TAG = new Map<string, Array<{ topic: Topic; position: number }>>();
+for (let i = 0; i < TOPICS.length; i++) {
+  const topic = TOPICS[i]!;
+  for (const tag of topic.tags) {
+    let list = TOPICS_BY_TAG.get(tag);
+    if (!list) TOPICS_BY_TAG.set(tag, (list = []));
+    list.push({ topic, position: i });
+  }
+}
 
 export function findTopic(slug: string): Topic | null {
   return BY_SLUG.get(slug)?.topic ?? null;
@@ -117,20 +133,50 @@ export function topicLinks(slugs: string[]): TopicLink[] {
 
 /**
  * The topics report `p` belongs to, in topic order: its tags meet the topic's and, for a company, the
- * title names it or it is the report's only subject company.
+ * title names it or it is the report's only subject company. Evaluated in-process with precompiled
+ * regexes instead of shipping JSONB + 50 patterns into PostgreSQL on every row.
  */
-export function topicMembership(topics: Topic[] = TOPICS) {
-  const rows = topics.map((t) => ({ slug: t.slug, tags: t.tags, pattern: t.pattern, position: position(t.slug) }));
-  return sql`ARRAY(
-    SELECT t.slug FROM jsonb_to_recordset(${sql.json(rows)}::jsonb) AS t(slug text, tags text[], pattern text, position int)
-    WHERE p.tags && t.tags AND (t.pattern IS NULL OR p.title ~* t.pattern OR coalesce(p.original_title, '') ~* t.pattern
-      OR (SELECT count(*) FROM unnest(p.tags) AS e(tag) WHERE e.tag LIKE 'entity:%') = 1)
-    ORDER BY t.position)`;
-}
+export function matchTopics(
+  tags: readonly string[],
+  title: string,
+  originalTitle: string | null,
+  only?: readonly Topic[],
+): string[] {
+  if (tags.length === 0) return [];
+  let entityCount = 0;
+  for (const tag of tags) if (tag.startsWith("entity:")) entityCount += 1;
+  const soleEntity = entityCount === 1;
+  const orig = originalTitle ?? "";
 
-/** Report `p` is in topic `t`; the tag overlap comes first, for the tags index. */
-function inTopic(t: Topic) {
-  return sql`p.tags && ${t.tags}::text[] AND ${t.slug} = ANY(${topicMembership([t])})`;
+  if (only) {
+    const tagSet = new Set(tags);
+    const out: string[] = [];
+    for (const t of only) {
+      if (!t.tags.some((tag) => tagSet.has(tag))) continue;
+      if (!t.patternRe || soleEntity || t.patternRe.test(title) || (orig !== "" && t.patternRe.test(orig))) {
+        out.push(t.slug);
+      }
+    }
+    return out;
+  }
+
+  const candidates = new Map<number, Topic>();
+  for (const tag of tags) {
+    const list = TOPICS_BY_TAG.get(tag);
+    if (!list) continue;
+    for (const entry of list) {
+      if (!candidates.has(entry.position)) candidates.set(entry.position, entry.topic);
+    }
+  }
+  if (candidates.size === 0) return [];
+  const matched: Array<[number, string]> = [];
+  for (const [pos, t] of candidates) {
+    if (!t.patternRe || soleEntity || t.patternRe.test(title) || (orig !== "" && t.patternRe.test(orig))) {
+      matched.push([pos, t.slug]);
+    }
+  }
+  matched.sort((a, b) => a[0] - b[0]);
+  return matched.map(([, slug]) => slug);
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -164,7 +210,6 @@ interface SeatRow {
   fact_occurred_at: Date | null;
   scope: string | null;
   story: string | null;
-  topics: string[];
 }
 
 interface TopicIndex {
@@ -176,13 +221,13 @@ interface TopicIndex {
 }
 
 /** The full index or a bounded set of its candidates, with their current content and membership. */
-async function readSeats(now: Date, ids?: string[], topics: Topic[] = TOPICS): Promise<Seat[]> {
+async function readSeats(now: Date, ids?: string[], topics?: Topic[]): Promise<Seat[]> {
   const rows = await sql<SeatRow[]>`
     WITH seats AS (
       SELECT p.article_id AS id, p.timeline_at AS at, p.visible_after AS released, p.title, p.score, (s.tier = 'T1') AS first_party,
         p.category, p.original_title, p.published_at, p.tags, s.owner_entity_id AS owner, p.fact_id,
         f.subject AS fact_subject, f.action AS fact_action, f.occurred_at AS fact_occurred_at, a.output->>'scope' AS scope,
-        st.public_id::text AS story, ${topicMembership(topics)} AS topics
+        st.public_id::text AS story
       FROM publications p JOIN sources s ON s.id = p.source_id
       LEFT JOIN facts f ON f.id = p.fact_id
       LEFT JOIN analyses a ON a.id = p.analysis_id
@@ -199,7 +244,8 @@ async function readSeats(now: Date, ids?: string[], topics: Topic[] = TOPICS): P
     ORDER BY seats.at DESC, seats.id DESC`;
   return rows.map((r) => ({
     id: r.id, at: r.at, released: r.released, title: r.title, score: r.score, firstParty: r.first_party, category: r.category, owner: r.owner,
-    factId: r.fact_id, story: r.story, topics: r.topics, originalTitle: r.original_title, publishedAt: r.published_at, factPublishedAt: r.fact_published_at, tags: r.tags,
+    factId: r.fact_id, story: r.story, topics: matchTopics(r.tags ?? [], r.title, r.original_title, topics),
+    originalTitle: r.original_title, publishedAt: r.published_at, factPublishedAt: r.fact_published_at, tags: r.tags,
     factSubject: r.fact_subject, factAction: r.fact_action, factOccurredAt: r.fact_occurred_at, scope: r.scope,
   }));
 }
@@ -246,7 +292,7 @@ const LATEST_CANDIDATES = 3;
  * Recheck only the reports a page may name: withdrawals and corrections take effect even while
  * counts are cached, including the title, membership and fields that decide chronicle eligibility.
  */
-async function currentSeats(ids: string[], now: Date, topics: Topic[] = TOPICS): Promise<Map<string, Seat>> {
+async function currentSeats(ids: string[], now: Date, topics?: Topic[]): Promise<Map<string, Seat>> {
   if (ids.length === 0) return new Map();
   return new Map((await readSeats(now, ids, topics)).map((s) => [s.id, s]));
 }
@@ -307,9 +353,29 @@ function chronicleReport(s: Seat, sources: Map<number, number>): ChronicleReport
 
 const poolCounts = new Map<string, Cached<number>>();
 
+/** Report `p` matches topic `t` in JS (fast precompiled regex, identical to SQL `inTopic`). */
+function rowMatchesTopic(t: Topic, tags: readonly string[], title: string, originalTitle: string | null): boolean {
+  if (!t.patternRe) return true;
+  let entityCount = 0;
+  for (const tag of tags) if (tag.startsWith("entity:")) entityCount += 1;
+  if (entityCount === 1) return true;
+  return t.patternRe.test(title) || (originalTitle !== null && originalTitle !== "" && t.patternRe.test(originalTitle));
+}
+
 /** Every listed report of the topic, selected or not (收录). */
 function poolTotal(t: Topic, now?: Date): Promise<number> {
-  const read = async (at: Date) => (await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM publications p WHERE ${listedCondition(at)} AND ${inTopic(t)}`)[0]?.n ?? 0;
+  const read = async (at: Date) => {
+    if (t.patternRe === null) {
+      return (await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM publications p WHERE ${listedCondition(at)} AND p.tags && ${t.tags}::text[]`)[0]?.n ?? 0;
+    }
+    // Evaluate the 40-alias series regex in JS (JSC Yarr) instead of PostgreSQL's Tcl regex engine (~20x faster).
+    const rows = await sql<{ tags: string[]; title: string; original_title: string | null }[]>`
+      SELECT p.tags, p.title, p.original_title FROM publications p
+      WHERE ${listedCondition(at)} AND p.tags && ${t.tags}::text[]`;
+    let n = 0;
+    for (const r of rows) if (rowMatchesTopic(t, r.tags ?? [], r.title, r.original_title)) n += 1;
+    return n;
+  };
   if (now) return read(now);
   let count = poolCounts.get(t.slug);
   if (!count) poolCounts.set(t.slug, (count = cached(() => read(new Date()), { freshMs: 60_000, maxStaleMs: 10 * 60_000 })));
@@ -318,12 +384,30 @@ function poolTotal(t: Topic, now?: Date): Promise<number> {
 
 /** One page of the pool's ids, newest first — the same order the picked pages use. */
 async function poolIds(t: Topic, page: number, at: Date): Promise<string[]> {
-  const rows = await sql<{ id: string }[]>`
-    SELECT p.article_id AS id FROM publications p
-    WHERE ${listedCondition(at)} AND ${inTopic(t)}
-    ORDER BY p.timeline_at DESC, p.article_id DESC
-    LIMIT ${TOPIC_PAGE_SIZE} OFFSET ${(page - 1) * TOPIC_PAGE_SIZE}`;
-  return rows.map((r) => r.id);
+  if (t.patternRe === null) {
+    const rows = await sql<{ id: string }[]>`
+      SELECT p.article_id AS id FROM publications p
+      WHERE ${listedCondition(at)} AND p.tags && ${t.tags}::text[]
+      ORDER BY p.timeline_at DESC, p.article_id DESC
+      LIMIT ${TOPIC_PAGE_SIZE} OFFSET ${(page - 1) * TOPIC_PAGE_SIZE}`;
+    return rows.map((r) => r.id);
+  }
+  const rows = await sql<{ id: string; tags: string[]; title: string; original_title: string | null }[]>`
+    SELECT p.article_id AS id, p.tags, p.title, p.original_title FROM publications p
+    WHERE ${listedCondition(at)} AND p.tags && ${t.tags}::text[]
+    ORDER BY p.timeline_at DESC, p.article_id DESC`;
+  const offset = (page - 1) * TOPIC_PAGE_SIZE;
+  const out: string[] = [];
+  let matched = 0;
+  for (const r of rows) {
+    if (!rowMatchesTopic(t, r.tags ?? [], r.title, r.original_title)) continue;
+    if (matched >= offset) {
+      out.push(r.id);
+      if (out.length === TOPIC_PAGE_SIZE) break;
+    }
+    matched += 1;
+  }
+  return out;
 }
 
 /**
@@ -334,10 +418,9 @@ async function poolIds(t: Topic, page: number, at: Date): Promise<string[]> {
 export async function loadTopicPage(slug: string, page: number, now?: Date, scope: TopicScope = "picked"): Promise<TopicPage | null> {
   const topic = findPageTopic(slug);
   if (!topic || !Number.isInteger(page) || page < 1) return null;
-  const index = await topicIndex(now);
-  const seats = index.bySlug.get(slug)!;
   const at = now ?? new Date();
-  const pool = await poolTotal(topic, now);
+  const [index, pool] = await Promise.all([topicIndex(now), poolTotal(topic, now)]);
+  const seats = index.bySlug.get(slug)!;
   const pageCount = Math.max(1, Math.ceil((scope === "all" ? pool : seats.length) / TOPIC_PAGE_SIZE));
   if (page > pageCount) return null;
   const ids = scope === "all"
@@ -347,17 +430,19 @@ export async function loadTopicPage(slug: string, page: number, now?: Date, scop
   const history = first && tracksAsSubject(topic.group) ? curatedChronicle(topic.slug) : undefined;
   const window = { now: at, through: history?.through };
   const named = first ? chronicleReadReports(seats.map((s) => chronicleReport(s, index.sources)), window) : [];
-  const [rows, brands, live, lives, releases] = await Promise.all([
+  const [rawRows, brands, live, lives, releases, prefetchedDates] = await Promise.all([
     ids.length
       ? sql<ItemRow[]>`SELECT ${ITEM_COLUMNS} ${ITEM_FROM} WHERE p.article_id = ANY(${ids}::text[])
-          AND ${scope === "all" ? listedCondition(at) : seatedCondition(at)} AND ${inTopic(topic)}
+          AND ${scope === "all" ? listedCondition(at) : seatedCondition(at)} AND p.tags && ${topic.tags}::text[]
           ORDER BY p.timeline_at DESC, p.article_id DESC`
       : [],
     companyBrands(),
     currentSeats([...seats.slice(0, LATEST_CANDIDATES), ...named].map((s) => s.id), at, [topic]),
     livesForSubject(topic.entityId ?? slug, at),
     releasesForSubject(topic.entityId ?? slug, at),
+    ids.length ? attachFeedDatesForIds(ids, at) : Promise.resolve(null),
   ]);
+  const rows = rawRows.filter((r) => rowMatchesTopic(topic, r.tags ?? [], r.title, r.original_title));
   const shown = named.flatMap((s) => {
     const current = live.get(s.id);
     return current?.topics.includes(slug) ? [chronicleReport(current, index.sources)] : [];
@@ -365,7 +450,14 @@ export async function loadTopicPage(slug: string, page: number, now?: Date, scop
   const groupName = TOPIC_GROUPS.find((g) => g.key === topic.group)?.name ?? "";
   const picked = first ? selectTopicChronicle(topic, shown, window) : [];
   const items = rows.map(toFeedItemSummary);
-  await attachFeedDates(items, at);
+  if (prefetchedDates) {
+    for (const item of items) {
+      item.dates = prefetchedDates.byItem.get(item.id) ?? [];
+      item.datesFrom = prefetchedDates.from;
+    }
+  } else {
+    await attachFeedDates(items, at);
+  }
   return {
     topic: { ...summarize(topic, seats, index.at, brands, live), groupName, poolTotal: pool },
     kinds: CHRONICLE_KINDS,
@@ -386,14 +478,18 @@ const STORY_TOPICS = 6;
 
 /** The topics of a story's reports, most reports first. */
 export async function topicsOfStory(storyId: number, now = new Date()): Promise<TopicLink[]> {
-  const rows = await sql<{ topics: string[] }[]>`
-    SELECT DISTINCT ON (p.article_id) ${topicMembership()} AS topics
+  const rows = await sql<{ tags: string[]; title: string; original_title: string | null }[]>`
+    SELECT DISTINCT ON (p.article_id) p.tags, p.title, p.original_title
     FROM facts f JOIN fact_articles fa ON fa.fact_id = f.id JOIN publications p ON p.article_id = fa.article_id
     JOIN sources s ON s.id = p.source_id
     WHERE f.story_id = ${storyId} AND ${evidenceCondition()} AND ${storyReportCondition(now)}
     ORDER BY p.article_id`;
   const reports = new Map<string, number>();
-  for (const r of rows) for (const slug of r.topics) reports.set(slug, (reports.get(slug) ?? 0) + 1);
+  for (const r of rows) {
+    for (const slug of matchTopics(r.tags ?? [], r.title, r.original_title)) {
+      reports.set(slug, (reports.get(slug) ?? 0) + 1);
+    }
+  }
   const slugs = [...reports].sort(([a, x], [b, y]) => y - x || position(a) - position(b)).map(([slug]) => slug);
   return topicLinks(slugs.slice(0, STORY_TOPICS));
 }

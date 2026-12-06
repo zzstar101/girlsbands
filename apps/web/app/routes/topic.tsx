@@ -1,4 +1,4 @@
-import { seriesOf } from "@girlsbands/industry/taxonomy";
+import { ENTITIES, seriesOf } from "@girlsbands/industry/taxonomy";
 import type { loader as rootLoader } from "../root";
 import type { CSSProperties } from "react";
 import { FRIEND_SITES, SITE } from "@girlsbands/industry/site";
@@ -7,6 +7,7 @@ import type { Route } from "./+types/topic";
 import type { CalendarResponse, CoverView, TopicPage, TopicScope } from "@girlsbands/contracts/site";
 import { tracksAsSubject } from "@girlsbands/contracts/site";
 import { edgeTtl, loadOr404 } from "../lib/api.server";
+import { loadClientCache, useSeedRouteCache } from "../lib/client-cache";
 import { breadcrumbLd, pageMeta, titled, topicLd } from "../lib/seo";
 import { DayList, Pagination } from "../features/feed/DayList";
 import { parentOf, subjectOfId } from "../features/feed/bands";
@@ -43,14 +44,34 @@ export async function loader({ params, request }: Route.LoaderArgs) {
   // Page 1 lives at the topic's own address (308), with whatever view the reader had chosen.
   if (params.page === "1") throw redirect(`/topics/${params.slug}${url.search}`, 308);
   const scope: TopicScope = url.searchParams.get("scope") === "all" ? "all" : "picked";
-  const data = await loadOr404<TopicPage>(`/api/site/topics/${encodeURIComponent(params.slug)}?page=${page}&scope=${scope}`, { signal: request.signal });
+  const month = url.searchParams.get("month");
+  const slug = encodeURIComponent(params.slug);
+  const calUrl = `/api/site/calendar/${slug}${month ? `?month=${encodeURIComponent(month)}` : ""}`;
+  // Entity slugs always have a month calendar: start both fetches in parallel instead of a waterfall.
+  const calendarPromise = Object.hasOwn(ENTITIES, params.slug)
+    ? loadOr404<CalendarResponse>(calUrl, { signal: request.signal }).then(
+        (value) => ({ ok: true as const, value }),
+        (error) => ({ ok: false as const, error }),
+      )
+    : null;
+  const data = await loadOr404<TopicPage>(`/api/site/topics/${slug}?page=${page}&scope=${scope}`, { signal: request.signal });
   // A project's or a band's month calendar. A direction has none: its dates are everyone's, and they are
   // on the radar. A month outside the calendar's strip is a 404, the same as any other missing page.
-  const month = url.searchParams.get("month");
-  const calendar = tracksAsSubject(data.topic.group)
-    ? await loadOr404<CalendarResponse>(`/api/site/calendar/${encodeURIComponent(params.slug)}${month ? `?month=${encodeURIComponent(month)}` : ""}`, { signal: request.signal })
-    : null;
+  let calendar: CalendarResponse | null = null;
+  if (tracksAsSubject(data.topic.group)) {
+    if (calendarPromise) {
+      const settled = await calendarPromise;
+      if (!settled.ok) throw settled.error;
+      calendar = settled.value;
+    } else {
+      calendar = await loadOr404<CalendarResponse>(calUrl, { signal: request.signal });
+    }
+  }
   return { data, calendar, scope };
+}
+
+export async function clientLoader({ request, serverLoader }: Route.ClientLoaderArgs) {
+  return loadClientCache(request, serverLoader, 30_000);
 }
 
 /** The search snippet: when the topic last changed and its biggest recent events, then what it covers. */
@@ -220,7 +241,9 @@ function MemberSection({ subject }: { subject: string }) {
 }
 
 export default function TopicRoute() {
-  const { data, calendar, scope } = useLoaderData<typeof loader>();
+  const loaded = useLoaderData<typeof loader>();
+  useSeedRouteCache(loaded, 30_000);
+  const { data, calendar, scope } = loaded;
   const home = useRouteLoaderData<typeof rootLoader>("root")?.home;
   const { topic, items, page, pageCount, pageSize } = data;
   const all = scope === "all";
@@ -246,7 +269,7 @@ export default function TopicRoute() {
   return (
     <div className="pb-6" style={style}>
       <PhoneBar back={back} title={topic.name} />
-      <Link to={back.to} className="hidden items-center gap-1.5 py-2 text-[13px] text-ink-3 transition-colors hover:text-accent lg:inline-flex">
+      <Link to={back.to} prefetch="intent" className="hidden items-center gap-1.5 py-2 text-[13px] text-ink-3 transition-colors hover:text-accent lg:inline-flex">
         <IconArrowLeft size={14} /> 返回{back.label}
       </Link>
       <header className={`${band ? "topic-poster" : ""} flex flex-wrap items-end justify-between gap-x-6 gap-y-2 pb-5 pt-3 lg:pt-1`}>
@@ -322,7 +345,7 @@ export default function TopicRoute() {
         />
         <span className="text-[12px] text-ink-4">{all ? "这个主题收录的全部消息，含未选入头条的" : "经过筛选、值得一读的消息"}</span>
         {band && (
-          <Link viewTransition to={`/seiyuu?band=${band.id}`} className="ml-auto text-[12.5px] font-semibold text-accent transition-colors hover:text-accent-ink">
+          <Link viewTransition to={`/seiyuu?band=${band.id}`} prefetch="intent" className="ml-auto text-[12.5px] font-semibold text-accent transition-colors hover:text-accent-ink">
             声优日常 →
           </Link>
         )}

@@ -35,7 +35,7 @@ export function HotTopics({ entries }: { entries: HotStripEntry[] }) {
         kicker="TRENDING"
         title="热议"
         aside={
-          <Link to="/hot" className="group inline-flex items-center gap-1 transition-colors hover:text-accent">
+          <Link to="/hot" prefetch="intent" className="group inline-flex items-center gap-1 transition-colors hover:text-accent">
             完整榜单 <IconArrowRight size={13} className="transition-transform duration-200 group-hover:translate-x-0.5" />
           </Link>
         }
@@ -44,6 +44,7 @@ export function HotTopics({ entries }: { entries: HotStripEntry[] }) {
         {entries.slice(0, 5).map((e, i) => (
           <li key={e.rank} className={`border-t border-line-soft ${i >= 3 ? "max-sm:hidden" : ""}`}>
             <Link viewTransition
+              prefetch="intent"
               to={hrefOf(e)}
               className="group grid min-h-10 grid-cols-[22px_minmax(0,1fr)_auto] items-center gap-x-3 py-2 transition-colors hover:bg-bg-sunk/60 active:bg-bg-sunk sm:min-h-0 sm:grid-cols-[22px_minmax(0,1fr)_120px_64px_20px] sm:gap-x-4 dark:hover:bg-bg-muted/40"
             >

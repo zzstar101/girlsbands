@@ -4,25 +4,26 @@ import {
 } from "react-router";
 import type { SiteMeta, HomeResponse } from "@girlsbands/contracts/site";
 import { SITE } from "@girlsbands/industry/site";
-import { useEffect, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import type { Route } from "./+types/root";
 import "./app.css";
 import "./flyer.css";
 import { Sidebar } from "./components/shell/Sidebar";
 import { TabBar } from "./components/shell/TabBar";
-import { PullToRefresh } from "./components/shell/PullToRefresh";
-import { InstallCard } from "./components/shell/InstallGuide";
 import { usePageTransition } from "./components/shell/transitions";
-import { SearchOverlay } from "./features/search/SearchOverlay";
 import { BackToTop, NavigationProgress } from "./components/shell/Chrome";
 import { RingMark } from "./components/Logo";
 import { buttonClass } from "./components/ui/Controls";
 import { rememberPage, THEME_BOOT_SCRIPT, THEME_COLOR, useThemeSync } from "./lib/local-state";
 import { apiGet } from "./lib/api.server";
+import { isRootFresh, markRootFresh } from "./lib/client-cache";
 import { useHydratedFlag } from "./lib/hydration";
 import { titled } from "./lib/seo";
 
+const PhoneOverlays = lazy(() => import("./components/shell/PhoneOverlays"));
+
 export const links: Route.LinksFunction = () => [
+  { rel: "preload", as: "font", type: "font/woff2", href: "/fonts/Anton-Regular.woff2", crossOrigin: "anonymous" },
   { rel: "icon", href: "/favicon.ico", sizes: "any" },
   { rel: "icon", type: "image/png", href: "/icon.png" },
   { rel: "apple-touch-icon", href: "/apple-icon.png" },
@@ -42,7 +43,14 @@ export async function loader({ request }: Route.LoaderArgs) {
   }
 }
 
-export const shouldRevalidate: ShouldRevalidateFunction = ({ defaultShouldRevalidate }) => defaultShouldRevalidate;
+export const shouldRevalidate: ShouldRevalidateFunction = ({ currentUrl, nextUrl, formMethod, defaultShouldRevalidate }) => {
+  if (formMethod) return true;
+  // Same-URL revalidation (explicit pull-to-refresh or active-tab tap) always refreshes.
+  if (currentUrl.pathname === nextUrl.pathname && currentUrl.search === nextUrl.search) return true;
+  // During normal client browsing, reuse root's sidebar/meta data for 60s instead of re-fetching on every query change.
+  if (isRootFresh(60_000)) return false;
+  return defaultShouldRevalidate;
+};
 
 export function Layout({ children }: { children: React.ReactNode }) {
   return (
@@ -76,9 +84,16 @@ export function meta({ error }: Route.MetaArgs) {
 /** Sidebar, main column and phone tab bar around a page (or an error). */
 function SiteShell({ changelogVersion, home, children }: { changelogVersion: string | null; home?: HomeResponse | null; children: ReactNode }) {
   const navigation = useNavigation();
-  // The phone search and pull-to-refresh are client-side, mounted once the page is interactive.
-  const [interactive, setInteractive] = useState(false);
-  useEffect(() => setInteractive(true), []);
+  // Phone-only interactive layers (search overlay, pull-to-refresh, install prompt): lazy-loaded
+  // only at phone widths so desktop readers skip downloading and parsing those modules.
+  const [phoneOverlays, setPhoneOverlays] = useState(false);
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width: 960px)");
+    const sync = () => { if (mq.matches) setPhoneOverlays(true); };
+    sync();
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, []);
   return (
     <div className="flex min-h-dvh">
       <NavigationProgress active={navigation.state === "loading"} />
@@ -92,9 +107,11 @@ function SiteShell({ changelogVersion, home, children }: { changelogVersion: str
         <div className="mx-auto w-full max-w-[640px] pl-[var(--gutter-l)] pr-[var(--gutter-r)] lg:max-w-[var(--page-max-wide)] lg:px-0">{children}</div>
       </main>
       <TabBar changelogVersion={changelogVersion} urgent={(home?.stats.soon ?? 0) > 0} />
-      {interactive && <SearchOverlay />}
-      {interactive && <PullToRefresh />}
-      {interactive && <InstallCard />}
+      {phoneOverlays && (
+        <Suspense fallback={null}>
+          <PhoneOverlays />
+        </Suspense>
+      )}
       <BackToTop />
     </div>
   );
@@ -126,6 +143,7 @@ function usePageView(pathname: string) {
 
 export default function App() {
   const meta = useLoaderData<typeof loader>();
+  useEffect(() => { markRootFresh(); }, [meta]);
   useHydratedFlag();
   useThemeSync();
   const { pathname, search } = useLocation();

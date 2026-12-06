@@ -1,7 +1,9 @@
 import Fastify, { type FastifyInstance } from "fastify";
 import { randomUUID } from "node:crypto";
-import { OAUTH_PROBE_PATHS, resolveRedirect } from "@girlsbands/contracts/http-policy";
+import { OAUTH_PROBE_PATH_SET, resolveRedirect } from "@girlsbands/contracts/http-policy";
 import { sql } from "@girlsbands/backend/db";
+import { bumpReadEpoch, getReadEpoch, isReadEpochLive, onReadEpochChange } from "@girlsbands/backend/lib/read-epoch";
+import { registerResponseCache } from "./http/response-cache.ts";
 import { registerSite } from "./routes/site.ts";
 import { registerOg } from "./routes/og.ts";
 import { registerAdminAuth } from "./routes/admin-auth.ts";
@@ -44,7 +46,7 @@ export async function buildApp(): Promise<FastifyInstance> {
     const qi = raw.indexOf("?");
     const pathname = qi >= 0 ? raw.slice(0, qi) : raw;
     const search = qi >= 0 ? raw.slice(qi) : "";
-    if (OAUTH_PROBE_PATHS.includes(pathname)) {
+    if (OAUTH_PROBE_PATH_SET.has(pathname)) {
       return reply.code(404).header("Cache-Control", "public, max-age=3600").type("application/json").send('{"error":"not_found"}');
     }
     const decision = resolveRedirect(pathname, search);
@@ -53,6 +55,54 @@ export async function buildApp(): Promise<FastifyInstance> {
       if (decision.location) return reply.code(decision.status).header("Location", decision.location).send();
       return reply.code(decision.status).type("text/plain; charset=utf-8").send(decision.status === 410 ? "Gone" : "Not found");
     }
+  });
+
+  // Synchronously bump the read epoch on mutating admin/ingest calls even before PG NOTIFY round-trips.
+  app.addHook("onResponse", async (req) => {
+    if (req.method === "GET" || req.method === "HEAD" || req.method === "OPTIONS") return;
+    const raw = req.raw.url ?? "";
+    if (raw.startsWith("/api/admin/") || raw.startsWith("/api/ingest")) bumpReadEpoch();
+  });
+
+  registerResponseCache(app);
+
+  // Internal SSE invalidation stream consumed by apps/web over loopback / internal network.
+  const sseStreams = new Set<() => void>();
+  app.addHook("onClose", async () => {
+    for (const close of sseStreams) close();
+    sseStreams.clear();
+  });
+  app.get("/api/internal/cache-epoch", async (req, reply) => {
+    if (!isReadEpochLive()) {
+      return reply.code(503).header("Cache-Control", "no-store").type("text/plain; charset=utf-8").send("epoch listener inactive");
+    }
+    reply.hijack();
+    const res = reply.raw;
+    res.writeHead(200, {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-store",
+      Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
+    });
+    const sendEpoch = (ep: number) => {
+      if (!res.writableEnded) res.write(`data: {"epoch":${ep}}\n\n`);
+    };
+    sendEpoch(getReadEpoch());
+    const unsub = onReadEpochChange((ep) => {
+      if (!isReadEpochLive()) close();
+      else sendEpoch(ep);
+    });
+    const heartbeat = setInterval(() => {
+      if (!res.writableEnded) res.write(": ping\n\n");
+    }, 15_000);
+    const close = () => {
+      clearInterval(heartbeat);
+      unsub();
+      sseStreams.delete(close);
+      if (!res.writableEnded) res.end();
+    };
+    sseStreams.add(close);
+    req.raw.on("close", close);
   });
 
   app.get("/api/health", async (_req, reply) => {

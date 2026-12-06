@@ -5,6 +5,7 @@ import type { MemberPage } from "@girlsbands/contracts/site";
 import { Link, useLoaderData } from "react-router";
 import type { Route } from "./+types/member";
 import { edgeTtl, loadOr404 } from "../lib/api.server";
+import { loadClientCache, useSeedRouteCache } from "../lib/client-cache";
 import { pageMeta, titled } from "../lib/seo";
 import { DayList, Pagination } from "../features/feed/DayList";
 import { subjectOfId } from "../features/feed/bands";
@@ -27,6 +28,10 @@ export async function loader({ params, request }: Route.LoaderArgs) {
   if (!Number.isInteger(page) || page < 1) throw new Response("Not found", { status: 404 });
   const data = await loadOr404<MemberPage>(`/api/site/members/${encodeURIComponent(params.id)}?page=${page}`, { signal: request.signal });
   return { data };
+}
+
+export async function clientLoader({ request, serverLoader }: Route.ClientLoaderArgs) {
+  return loadClientCache(request, serverLoader, 30_000);
 }
 
 /** 搜索摘要：谁、在哪个乐队、什么担当和声优，最近被报道的是什么。 */
@@ -55,7 +60,9 @@ export function meta({ loaderData }: Route.MetaArgs) {
 }
 
 export default function MemberRoute() {
-  const { data } = useLoaderData<typeof loader>();
+  const loaded = useLoaderData<typeof loader>();
+  useSeedRouteCache(loaded, 30_000);
+  const { data } = loaded;
   const { member, bandmates, items, page, pageCount } = data;
   // 角色页用所属乐队的 accent（和主题页一样，只上规则与链接，不铺整页）。
   const band = subjectOfId(member.band);

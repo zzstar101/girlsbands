@@ -5,7 +5,7 @@
 // A card is set like a poster: who it is about and what kind of event it is come first, then the
 // headline, then the reading value. The band comes from the item's own tags, so a card with no band
 // attribution shows none rather than guessing one.
-import { memo, useEffect, useRef, type CSSProperties } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, type CSSProperties } from "react";
 import { Link } from "react-router";
 import { IntentLink } from "../../components/ui/IntentLink";
 import { CoverImage } from "../../components/ui/CoverImage";
@@ -43,36 +43,64 @@ export interface FeedItemProps {
   change?: CardChange;
 }
 
+let revealObserver: IntersectionObserver | null = null;
+let reducedMotion: boolean | null = null;
+
+function prefersReducedMotion(): boolean {
+  if (typeof window === "undefined") return true;
+  if (reducedMotion === null) {
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    reducedMotion = mq.matches;
+    mq.addEventListener("change", () => { reducedMotion = mq.matches; });
+  }
+  return reducedMotion;
+}
+
+/** Shared singleton observer across all feed cards; only animates below-the-fold cards entering view so above-the-fold LCP never flashes. */
+function getRevealObserver(): IntersectionObserver {
+  if (!revealObserver) {
+    revealObserver = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        revealObserver!.unobserve(entry.target);
+        if (entry.boundingClientRect.top > window.innerHeight * 0.55) {
+          entry.target.animate(
+            [{ opacity: 0, translate: "0 10px" }, { opacity: 1, translate: "0 0" }],
+            { duration: 420, easing: "cubic-bezier(.25,1,.5,1)" },
+          );
+        }
+      }
+    });
+  }
+  return revealObserver;
+}
+
 export const FeedItem = memo(function FeedItem({ item, group, filters, read = false, onOpen, showTags = false, at, deadline, deadlineFrom, headliner = false, change }: FeedItemProps) {
   deadline ??= item.dates?.[0];
   deadlineFrom ??= item.datesFrom;
   const ref = useRef<HTMLElement>(null);
   useEffect(() => {
     const el = ref.current;
-    if (!el || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    const observer = new IntersectionObserver(([entry]) => {
-      if (!entry?.isIntersecting) return;
-      el.animate([{ opacity: 0, translate: '0 10px' }, { opacity: 1, translate: '0 0' }], { duration: 550, easing: 'cubic-bezier(.25,1,.5,1)' });
-      observer.disconnect();
-    });
-    observer.observe(el);
-    return () => observer.disconnect();
+    if (!el || prefersReducedMotion()) return;
+    const io = getRevealObserver();
+    io.observe(el);
+    return () => io.unobserve(el);
   }, [item.id]);
   const isX = item.channel === "x" && !!item.x;
   // X 帖的图由帖子自己带（MediaThumbs），卡片左侧这一张只给别的公告用。
   const cover = isX ? null : item.cover;
-  const open = () => {
+  const open = useCallback(() => {
     rememberPreview(item);
     onOpen?.(item.id);
-  };
+  }, [item, onOpen]);
   const showSources = !!group && (group.additionalSourceCount > 0 || group.reportCount > 1);
   const tags = showTags ? item.tags.slice(0, 3) : [];
-  const subjects = subjectsOfItem(item);
+  const subjects = useMemo(() => subjectsOfItem(item), [item]);
 
   return (
     <article ref={ref} className={`flyer-card relative min-w-0 ${headliner ? "headliner" : ""}`} data-item-id={item.id} style={{ "--k1": subjects[0]?.accent ?? "transparent", "--oshi": subjects[0]?.accent ?? "var(--ink)" } as CSSProperties}>
       <span className="spine" aria-hidden="true">{subjects.map((s) => <i key={s.id} style={{ background: s.accent ?? "var(--pink)" }} />)}</span>
-      {headliner && <><div className="hl-dots halftone" aria-hidden="true" /><div className="lineup"><span className="lineup-k">LINEUP<br />出演</span>{subjects.map((s) => <Link key={s.id} to={`/topics/${s.id}`} style={{ "--c": s.accent } as CSSProperties} aria-label={s.label}><BandLogo id={s.id} /></Link>)}{!subjects.length && <span className="px-4 py-3 text-[12px] font-bold">今日头条</span>}</div></>}
+      {headliner && <><div className="hl-dots halftone" aria-hidden="true" /><div className="lineup"><span className="lineup-k">LINEUP<br />出演</span>{subjects.map((s) => <Link key={s.id} to={`/topics/${s.id}`} prefetch="intent" style={{ "--c": s.accent } as CSSProperties} aria-label={s.label}><BandLogo id={s.id} size="sm" /></Link>)}{!subjects.length && <span className="px-4 py-3 text-[12px] font-bold">今日头条</span>}</div></>}
       <header className="flex min-h-[22px] items-center gap-1.5 text-[12.5px] leading-[18px] text-ink-4 lg:min-h-[18px] lg:gap-2">
         <EventTypeBadge category={item.category} /><FanOnlyBadge organizer={item.organizer} /><ArtistLine subjects={subjects} /><SourceLine item={item} className="feed-source text-ink-4" />
         {at && (
@@ -90,6 +118,7 @@ export const FeedItem = memo(function FeedItem({ item, group, filters, read = fa
         {change && (
           <Link
             viewTransition
+            prefetch="intent"
             to={`/story/${change.storyPublicId}`}
             className="relative z-10 inline-flex shrink-0 items-center gap-1 rounded-full border border-amber/40 bg-amber-soft px-2 py-[1px] text-[11.5px] font-semibold text-amber-ink transition-colors hover:border-amber"
           >
@@ -138,7 +167,7 @@ export const FeedItem = memo(function FeedItem({ item, group, filters, read = fa
       {tags.length > 0 && (
         <div className="relative z-10 mt-2 hidden flex-wrap gap-x-2.5 gap-y-1 text-[12px] text-ink-4 lg:flex">
           {tags.map((t) => (
-            <Link key={t} to={`/all?tag=${encodeURIComponent(t)}`} className="hover:text-accent">
+            <Link key={t} to={`/all?tag=${encodeURIComponent(t)}`} prefetch="intent" className="hover:text-accent">
               #{t}
             </Link>
           ))}
@@ -148,7 +177,7 @@ export const FeedItem = memo(function FeedItem({ item, group, filters, read = fa
       {item.sameEvent && (
         <p className="relative z-10 mt-2 line-clamp-1 text-[12.5px] text-ink-4">
           同一新闻，精选展示
-          <Link viewTransition to={`/items/${item.sameEvent.id}`} className="text-ink-3 transition-colors hover:text-accent">
+          <Link viewTransition prefetch="intent" to={`/items/${item.sameEvent.id}`} className="text-ink-3 transition-colors hover:text-accent">
             《{item.sameEvent.title}》
           </Link>
         </p>

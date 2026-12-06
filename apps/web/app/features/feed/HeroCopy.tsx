@@ -80,46 +80,66 @@ export function HeroCopy({ home }: { home: HomeResponse }) {
   const bigAt = top.length * TOP_STEP + GAP;
   const settle = bigAt + big.length * BIG_STEP + 520;
 
-  // 大字按栏宽缩放：先按原字号量，放不下就按比例缩小（旋转不影响排版宽度，所以量得准）
+  // 大字按栏宽缩放：先统一重置再批量量宽，最后统一写回，避免循环内读写交替触发布局抖动
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
+    let raf = 0;
     const fit = () => {
-      const room = (el.parentElement?.clientWidth ?? el.clientWidth) - 10;
-      const width = (part: HTMLElement) => part.getBoundingClientRect().width / (Number(getComputedStyle(part).scale) || 1);
-      // 手机：大字放到占满屏宽（≤6 字一行，再长折成两行），高度不超过屏高约三分之一，下面的近期日程要能露出来
-      const phone = matchMedia("(max-width: 720px)").matches;
-      for (const part of el.querySelectorAll<HTMLElement>(".sl-top, .sl-big")) {
+      const parts = [...el.querySelectorAll<HTMLElement>(".sl-top, .sl-big")];
+      if (!parts.length) return;
+      // Pass 1 (write): reset overrides together so one layout pass measures all parts at natural scale.
+      for (const part of parts) {
         part.style.setProperty("--fit", "1");
         part.style.removeProperty("--cols");
+      }
+      // Pass 2 (read): collect container width, font size, and each part's natural width without interleaving writes.
+      const room = (el.parentElement?.clientWidth ?? el.clientWidth) - 10;
+      const phone = matchMedia("(max-width: 720px)").matches;
+      const em = phone ? parseFloat(getComputedStyle(el).fontSize) : 0;
+      const measured = parts.map((part) => {
+        const scale = Number(getComputedStyle(part).scale) || 1;
+        return { part, natWidth: part.getBoundingClientRect().width / scale };
+      });
+      // Pass 3 (write): apply computed fit/cols.
+      const phoneChecks: Array<{ part: HTMLElement; fitVal: number }> = [];
+      for (const { part, natWidth } of measured) {
         if (phone && part.classList.contains("sl-big")) {
-          const em = parseFloat(getComputedStyle(el).fontSize);
           const boxed = /look-(tape|inverse)/.test(part.className) ? 0.4 : 0.08;
-          let fit: number, lines = 1;
+          let fitVal: number, lines = 1;
           if (part.classList.contains("en")) {
-            fit = Math.min(1.8, room / width(part));
+            fitVal = Math.min(1.8, room / (natWidth || 1));
           } else {
             const n = big.length;
             const cols = n <= 6 ? n : Math.ceil(n / 2);
             lines = Math.ceil(n / cols);
             part.style.setProperty("--cols", String(cols));
-            fit = room / ((cols * 0.97 + boxed) * em);
+            fitVal = room / ((cols * 0.97 + boxed) * em);
           }
-          fit = Math.min(fit, (innerHeight * 0.3) / (lines * em));
-          part.style.setProperty("--fit", String(fit));
-          const w = width(part);
-          if (w > room) part.style.setProperty("--fit", String(fit * room / w));
-          continue;
+          fitVal = Math.min(fitVal, (innerHeight * 0.3) / (lines * em));
+          part.style.setProperty("--fit", String(fitVal));
+          phoneChecks.push({ part, fitVal });
+        } else if (natWidth > room) {
+          part.style.setProperty("--fit", String(Math.max(0.12, room / natWidth)));
         }
-        const need = width(part);
-        if (need > room) part.style.setProperty("--fit", String(Math.max(0.12, room / need)));
+      }
+      // Phone safety clamp if wrapping still overflows room.
+      for (const { part, fitVal } of phoneChecks) {
+        const w = part.getBoundingClientRect().width / (Number(getComputedStyle(part).scale) || 1);
+        if (w > room) part.style.setProperty("--fit", String(fitVal * room / w));
       }
     };
     fit();
-    const ro = new ResizeObserver(fit);
+    const scheduleFit = () => {
+      if (!raf) raf = requestAnimationFrame(() => { raf = 0; fit(); });
+    };
+    const ro = new ResizeObserver(scheduleFit);
     ro.observe(el.parentElement ?? el);
-    void document.fonts?.ready.then(fit);
-    return () => ro.disconnect();
+    void document.fonts?.ready.then(scheduleFit);
+    return () => {
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
   }, [idx, bigText]);
 
   return <h1 className="hero-slogan">

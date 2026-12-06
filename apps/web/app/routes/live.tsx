@@ -6,6 +6,7 @@ import { timezoneDate } from "@girlsbands/contracts/time";
 import { SITE } from "@girlsbands/industry/site";
 import type { Route } from "./+types/live";
 import { edgeTtl, loadOr404 } from "../lib/api.server";
+import { loadClientCache, useSeedRouteCache } from "../lib/client-cache";
 import { breadcrumbLd, pageMeta, siteUrl, titled } from "../lib/seo";
 import { monthDay, relativeTime, weekdayShort } from "../lib/format";
 import { DEADLINE_KINDS, clockText, dayName, md } from "../features/feed/deadlines";
@@ -27,6 +28,10 @@ export const handle: Screen = { home: "feed" };
 export async function loader({ params, request }: Route.LoaderArgs) {
   const live = await loadOr404<LiveEventView>(`/api/site/lives/${encodeURIComponent(params.publicId)}`, { signal: request.signal });
   return { live, today: timezoneDate(live.timezone, Date.now()) };
+}
+
+export async function clientLoader({ request, serverLoader }: Route.ClientLoaderArgs) {
+  return loadClientCache(request, serverLoader, 60_000);
 }
 
 export function meta({ loaderData }: Route.MetaArgs) {
@@ -51,7 +56,9 @@ export function headers() {
 }
 
 export default function LiveRoute() {
-  const { live, today } = useLoaderData<typeof loader>();
+  const loaded = useLoaderData<typeof loader>();
+  useSeedRouteCache(loaded, 60_000);
+  const { live, today } = loaded;
   const stage = LIVE_STAGES[live.stage];
   const subject = subjectOfId(live.subject);
   const subjects = subject ? [subject] : [];

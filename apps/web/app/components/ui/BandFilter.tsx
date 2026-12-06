@@ -54,20 +54,20 @@ export function BandFilter({ bands, active, hrefOf, label = "按乐队筛选" }:
     <nav ref={rail} aria-label={label} style={{ maskImage: fade, WebkitMaskImage: fade }}
       className="-mx-4 overflow-x-auto overscroll-x-contain px-4 pb-1 pt-0.5 [scrollbar-width:none] lg:mx-0 lg:px-0.5 [&::-webkit-scrollbar]:hidden">
       <div className="flex w-max gap-1.5">
-        <Link to={hrefOf(null)} replace aria-current={active === "all" ? "page" : undefined}
+        <Link to={hrefOf(null)} replace prefetch="intent" aria-current={active === "all" ? "page" : undefined}
           className={`${tile(active === "all")} border-t-[#141216] bg-[var(--paper)] text-[12px] font-bold text-[#141216]`}>
           全部
         </Link>
         {bands.map((b) => {
-          const logo = bandLogo(b.id);
+          const logo = bandLogo(b.id, "sm");
           const accent = ENTITIES[b.id]?.accent ?? "var(--ink)";
           const dark = !!logo && (logo.onDark || DARK_PLATE.has(b.id));
           return (
-            <Link key={b.id} to={hrefOf(b.id)} replace title={b.name} aria-label={b.name}
+            <Link key={b.id} to={hrefOf(b.id)} replace prefetch="intent" title={b.name} aria-label={b.name}
               aria-current={active === b.id ? "page" : undefined}
               className={`${tile(active === b.id)} ${dark ? "bg-[#141216]" : "bg-[var(--paper)]"}`} style={{ borderTopColor: accent }}>
               {logo
-                ? <img src={logo.src} width={logo.width} height={logo.height} alt="" loading="lazy" className="h-5 w-auto max-w-[72px] object-contain" />
+                ? <img src={logo.src} width={logo.width} height={logo.height} alt="" loading="lazy" decoding="async" className="h-5 w-auto max-w-[72px] object-contain" />
                 : <span className="text-[12px] font-bold text-ink">{b.name}</span>}
             </Link>
           );

@@ -9,6 +9,7 @@ import type { Route } from "./+types/item";
 import type { FeedItemSummary, SiteItemDetail } from "@girlsbands/contracts/site";
 import { SITE } from "@girlsbands/industry/site";
 import { edgeTtl, loadOr404 } from "../lib/api.server";
+import { loadClientCache, peekClientCache, useSeedRouteCache } from "../lib/client-cache";
 import { articleLd, breadcrumbLd, pageMeta, siteUrl, titled } from "../lib/seo";
 import { fullDateTime, relativeTime } from "../lib/format";
 import { markRead } from "../lib/local-state";
@@ -47,10 +48,13 @@ type Preview = { item: null; preview: FeedItemSummary; detail: Promise<{ item: S
  * Phones: an article tapped in a list opens at once with what the card showed (title, summary, reason),
  * while its full text loads. Opened any other way, or on desktop, the page waits for its data as usual.
  */
-export async function clientLoader({ params, serverLoader }: Route.ClientLoaderArgs) {
+export async function clientLoader({ params, request, serverLoader }: Route.ClientLoaderArgs) {
+  const hit = peekClientCache<{ item: SiteItemDetail }>(request);
+  if (hit) return hit;
   const preview = isPhone() ? takePreview(params.id) : null;
-  if (!preview) return serverLoader();
-  return { item: null, preview, detail: serverLoader() } satisfies Preview;
+  const detail = loadClientCache(request, serverLoader, 60_000);
+  if (!preview) return detail;
+  return { item: null, preview, detail } satisfies Preview;
 }
 
 export function meta({ loaderData }: Route.MetaArgs) {
@@ -161,6 +165,7 @@ function Toast({ text }: { text: string | null }) {
 
 export default function ItemPage() {
   const data = useLoaderData<typeof clientLoader>() as { item: SiteItemDetail } | Preview;
+  useSeedRouteCache(data.item ? data : undefined, 60_000);
   if (data.item) return <ItemView key={`${data.item.id}:${data.item.bodyLanguage}`} item={data.item} />;
   return (
     <Suspense fallback={<ItemPreview preview={data.preview} />}>
