@@ -73,11 +73,17 @@ function normalizedObject(text: string | null): string {
  * 公告的日期算，否则旧公告里的原定日期会跟新日期一起列出来。两个窗口查询（按天、按月份）共用这组
  * CTE 与下面两个条件，免得两边各写一份慢慢走散。
  */
-function changeWindow(now: Date) {
+function changeWindow(now: Date, scope?: { storyId?: number; itemIds?: string[] }) {
+  const storyScope = scope?.storyId !== undefined
+    ? sql`AND sd.story_id = ${scope.storyId}`
+    : scope?.itemIds
+      ? sql`AND sd.story_id IN (SELECT p0.story_id FROM publications p0 WHERE p0.article_id = ANY(${scope.itemIds}::text[]) AND p0.story_id IS NOT NULL)`
+      : sql``;
   return sql`changed AS (
       SELECT DISTINCT ON (sd.story_id) sd.story_id, sd.change_kinds
       FROM story_digests sd
       WHERE sd.change_kinds && ARRAY['cancelled', 'postponed', 'time']
+        ${storyScope}
       ORDER BY sd.story_id, sd.version DESC
     ), retired AS (
       SELECT story_id FROM changed WHERE 'cancelled' = ANY(change_kinds)
@@ -169,41 +175,55 @@ async function deadlineWindow(
   opts: { from: string; to: string; limit: number; storyId?: number; subject?: string; itemIds?: string[] },
 ): Promise<{ days: Array<{ date: string; items: DeadlineView[] }>; total: number }> {
   if (opts.itemIds?.length === 0) return { days: [], total: 0 };
-  const itemFilter = opts.itemIds ? sql`AND p.article_id IN ${sql(opts.itemIds)}` : sql``;
+  const toExclusive = addDays(opts.to, 1);
+  const itemFilter = opts.itemIds ? sql`AND p.article_id = ANY(${opts.itemIds}::text[])` : sql``;
   const storyFilter = opts.storyId === undefined ? sql`` : sql`AND p.story_id = ${opts.storyId}`;
   const subjectFilter = opts.subject === undefined ? sql`` : sql`AND p.tags && ${entityTags(opts.subject)}::text[]`;
+  // 公告日期直接走带索引的 analysis_deadlines（0075），不再扫描全表 analyses 并逐行解包 JSONB；
+  // 票务轮次去重拆成 live_event_id / first_article_id 两条 NOT EXISTS，确保两侧都能命中索引。
   const rows = await sql<Row[]>`
-    WITH ${changeWindow(now)}, dated AS (
+    WITH ${changeWindow(now, { storyId: opts.storyId, itemIds: opts.itemIds })}, dated AS (
       SELECT p.article_id AS item_id, p.title, p.url, p.category, p.tags, p.selected, p.published_at, p.story_id, p.fact_id,
              s.name AS source_name, s.participation_mode AS source_mode, s.config AS source_config,
-             d.value->>'kind' AS kind, d.value->>'at' AS at, d.value->>'note' AS note, an.output->'fact'->>'object' AS object,
+             ad.kind AS kind, ad.at AS at, ad.note AS note, ad.fact_object AS object,
              NULL::text AS round_kind, NULL::text AS round_slot, NULL::text AS round_timezone, NULL::text AS platform,
-             d.value->>'quote' AS quote, le.timezone AS live_zone,
+             ad.quote AS quote, le.timezone AS live_zone,
              le.starts_on::text AS live_starts_on, le.ends_on::text AS live_ends_on,
-             ${organizerColumn()} AS organizer
-      FROM publications p
+             CASE WHEN s.config->'_girlsbands'->>'fanPlatform' = 'true' THEN 'fan' ELSE ad.organizer END AS organizer,
+             ad.ordinal AS sort_ord
+      FROM analysis_deadlines ad
+      JOIN publications p ON p.analysis_id = ad.analysis_id
       JOIN sources s ON s.id = p.source_id
-      JOIN analyses an ON an.id = p.analysis_id
       LEFT JOIN facts f ON f.id = p.fact_id
       LEFT JOIN live_events le ON le.id = f.live_event_id
-      CROSS JOIN LATERAL jsonb_array_elements(an.output->'fact'->'deadlines') AS d(value)
       WHERE ${listedCondition(now)}
-        AND jsonb_typeof(an.output->'fact'->'deadlines') = 'array'
         ${itemFilter}
         ${storyFilter}
         ${subjectFilter}
-        AND d.value->>'at' >= ${opts.from} AND d.value->>'at' < ${addDays(opts.to, 1)}
+        AND ad.at >= ${opts.from} AND ad.at < ${toExclusive}
         ${notRetired()}
         ${latestOnly()}
         -- 这一天已经由轮次接管时不再重复列出：报告自己写出的票务日期与 ticket_rounds 说的是同一天。
-        AND NOT EXISTS (
-          SELECT 1 FROM ticket_rounds tr
-          WHERE d.value->>'kind' IN ('lottery_start', 'lottery_end', 'sale_start', 'sale_end', 'result', 'payment_deadline')
-            AND (tr.live_event_id = f.live_event_id OR tr.first_article_id = p.article_id)
-            AND substring(d.value->>'at' FROM 1 FOR 10) IN (
-              substring(tr.apply_start_at FROM 1 FOR 10), substring(tr.apply_end_at FROM 1 FOR 10),
-              substring(tr.result_on FROM 1 FOR 10), substring(tr.payment_due_on FROM 1 FOR 10)
+        AND NOT (
+          ad.kind IN ('lottery_start', 'lottery_end', 'sale_start', 'sale_end', 'result', 'payment_deadline')
+          AND (
+            (f.live_event_id IS NOT NULL AND EXISTS (
+              SELECT 1 FROM ticket_rounds tr
+              WHERE tr.live_event_id = f.live_event_id
+                AND substring(ad.at FROM 1 FOR 10) IN (
+                  substring(tr.apply_start_at FROM 1 FOR 10), substring(tr.apply_end_at FROM 1 FOR 10),
+                  substring(tr.result_on FROM 1 FOR 10), substring(tr.payment_due_on FROM 1 FOR 10)
+                )
+            ))
+            OR EXISTS (
+              SELECT 1 FROM ticket_rounds tr
+              WHERE tr.first_article_id = p.article_id
+                AND substring(ad.at FROM 1 FOR 10) IN (
+                  substring(tr.apply_start_at FROM 1 FOR 10), substring(tr.apply_end_at FROM 1 FOR 10),
+                  substring(tr.result_on FROM 1 FOR 10), substring(tr.payment_due_on FROM 1 FOR 10)
+                )
             )
+          )
         )
       UNION ALL
       SELECT p.article_id AS item_id, p.title, p.url, p.category, p.tags, p.selected, p.published_at, p.story_id, p.fact_id,
@@ -211,7 +231,8 @@ async function deadlineWindow(
              NULL::text AS kind, e.slot_at AS at, NULL::text AS note, an.output->'fact'->>'object' AS object,
              tr.kind AS round_kind, e.slot AS round_slot, tr.timezone AS round_timezone, tr.platform AS platform,
              NULL::text AS quote, NULL::text AS live_zone, NULL::text AS live_starts_on, NULL::text AS live_ends_on,
-             ${organizerColumn()} AS organizer
+             ${organizerColumn()} AS organizer,
+             0 AS sort_ord
       FROM ticket_rounds tr
       JOIN publications p ON p.article_id = tr.first_article_id
       JOIN sources s ON s.id = p.source_id
@@ -226,9 +247,9 @@ async function deadlineWindow(
         ${subjectFilter}
         ${notRetired()}
         AND e.slot_at IS NOT NULL
-        AND e.slot_at >= ${opts.from} AND e.slot_at < ${addDays(opts.to, 1)}
+        AND e.slot_at >= ${opts.from} AND e.slot_at < ${toExclusive}
     )
-    SELECT * FROM dated ORDER BY at, selected DESC, published_at NULLS LAST, item_id LIMIT ${opts.limit}`;
+    SELECT * FROM dated ORDER BY at, selected DESC, published_at NULLS LAST, item_id, sort_ord LIMIT ${opts.limit}`;
 
   const days = new Map<string, DeadlineView[]>();
   let total = 0;
@@ -331,10 +352,17 @@ export async function actionCenter(
     upcoming: [],
     total,
   };
+  const todayByZone = new Map<Timezone, string>();
+  const localToday = (tz: Timezone) => {
+    let d = todayByZone.get(tz);
+    if (!d) todayByZone.set(tz, (d = timezoneDate(tz, now)));
+    return d;
+  };
   for (const day of days) {
     for (const item of day.items) {
-      if (item.day === timezoneDate(item.timezone, now) && item.kind === "event") out.liveToday.push(item);
-      else if (item.day === timezoneDate(item.timezone, now) && CLOSING_KINDS.has(item.kind)) out.dueToday.push(item);
+      const today = localToday(item.timezone);
+      if (item.day === today && item.kind === "event") out.liveToday.push(item);
+      else if (item.day === today && CLOSING_KINDS.has(item.kind)) out.dueToday.push(item);
       else if (OPENING_KINDS.has(item.kind)) out.onSale.push(item);
       else out.upcoming.push(item);
     }
@@ -357,29 +385,40 @@ export async function deadlineRange(
 
 /** The JST months that have a date in the window, oldest first — the calendar's month strip. */
 export async function deadlineMonths(now: Date, opts: { from: string; to: string; subject?: string }): Promise<string[]> {
+  const toExclusive = addDays(opts.to, 1);
   const subjectFilter = opts.subject === undefined ? sql`` : sql`AND p.tags && ${entityTags(opts.subject)}::text[]`;
   const rows = await sql<{ month: string }[]>`
     WITH ${changeWindow(now)}, months AS (
-      SELECT substring(d.value->>'at' FROM 1 FOR 7) AS month
-      FROM publications p
-      JOIN analyses an ON an.id = p.analysis_id
+      SELECT substring(ad.at FROM 1 FOR 7) AS month
+      FROM analysis_deadlines ad
+      JOIN publications p ON p.analysis_id = ad.analysis_id
       LEFT JOIN facts f ON f.id = p.fact_id
-      CROSS JOIN LATERAL jsonb_array_elements(an.output->'fact'->'deadlines') AS d(value)
       WHERE ${listedCondition(now)}
-        AND jsonb_typeof(an.output->'fact'->'deadlines') = 'array'
         ${subjectFilter}
-        AND d.value->>'at' >= ${opts.from} AND d.value->>'at' < ${addDays(opts.to, 1)}
+        AND ad.at >= ${opts.from} AND ad.at < ${toExclusive}
         ${notRetired()}
         ${latestOnly()}
         -- 这一天已经由轮次接管时不再重复列出：报告自己写出的票务日期与 ticket_rounds 说的是同一天。
-        AND NOT EXISTS (
-          SELECT 1 FROM ticket_rounds tr
-          WHERE d.value->>'kind' IN ('lottery_start', 'lottery_end', 'sale_start', 'sale_end', 'result', 'payment_deadline')
-            AND (tr.live_event_id = f.live_event_id OR tr.first_article_id = p.article_id)
-            AND substring(d.value->>'at' FROM 1 FOR 10) IN (
-              substring(tr.apply_start_at FROM 1 FOR 10), substring(tr.apply_end_at FROM 1 FOR 10),
-              substring(tr.result_on FROM 1 FOR 10), substring(tr.payment_due_on FROM 1 FOR 10)
+        AND NOT (
+          ad.kind IN ('lottery_start', 'lottery_end', 'sale_start', 'sale_end', 'result', 'payment_deadline')
+          AND (
+            (f.live_event_id IS NOT NULL AND EXISTS (
+              SELECT 1 FROM ticket_rounds tr
+              WHERE tr.live_event_id = f.live_event_id
+                AND substring(ad.at FROM 1 FOR 10) IN (
+                  substring(tr.apply_start_at FROM 1 FOR 10), substring(tr.apply_end_at FROM 1 FOR 10),
+                  substring(tr.result_on FROM 1 FOR 10), substring(tr.payment_due_on FROM 1 FOR 10)
+                )
+            ))
+            OR EXISTS (
+              SELECT 1 FROM ticket_rounds tr
+              WHERE tr.first_article_id = p.article_id
+                AND substring(ad.at FROM 1 FOR 10) IN (
+                  substring(tr.apply_start_at FROM 1 FOR 10), substring(tr.apply_end_at FROM 1 FOR 10),
+                  substring(tr.result_on FROM 1 FOR 10), substring(tr.payment_due_on FROM 1 FOR 10)
+                )
             )
+          )
         )
       UNION ALL
       SELECT substring(e.slot_at FROM 1 FOR 7) AS month
@@ -392,7 +431,7 @@ export async function deadlineMonths(now: Date, opts: { from: string; to: string
         ${subjectFilter}
         ${notRetired()}
         AND e.slot_at IS NOT NULL
-        AND e.slot_at >= ${opts.from} AND e.slot_at < ${addDays(opts.to, 1)}
+        AND e.slot_at >= ${opts.from} AND e.slot_at < ${toExclusive}
     )
     SELECT DISTINCT month FROM months WHERE month ~ '^\\d{4}-\\d{2}' ORDER BY month`;
   return rows.map((r) => r.month);

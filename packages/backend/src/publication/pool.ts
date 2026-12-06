@@ -1,4 +1,4 @@
-import { attachFeedDates } from "./feed-dates.ts";
+import { attachFeedDatesForIds } from "./feed-dates.ts";
 // Public pool (/all) with numeric pages, and search in its two orderings.
 import type { PoolResponse, TimelineFilters } from "@girlsbands/contracts/site";
 import { beijingDate, beijingMidnight } from "@girlsbands/contracts/time";
@@ -205,16 +205,28 @@ export async function loadPool(query: PoolQuery): Promise<PoolResponse> {
     return { rows, total: Number(n) };
   };
 
-  const { rows, total } = q ? await withSearchCapacity(run) : await run(sql);
   const today = beijingDate(now);
-  const meta = one(await sql<{ today_count: number; updated_at: Date | null }[]>`
-    SELECT (SELECT count(*) FROM publications p
-      WHERE ${scope} AND p.timeline_at >= ${beijingMidnight(today)} ${filters}) AS today_count,
-      (SELECT max(p.updated_at) FROM publications p WHERE p.eligible) AS updated_at`);
+  const [{ rows, total }, metaRows] = await Promise.all([
+    q ? withSearchCapacity(run) : run(sql),
+    sql<{ today_count: number; updated_at: Date | null }[]>`
+      SELECT (SELECT count(*) FROM publications p
+        WHERE ${scope} AND p.timeline_at >= ${beijingMidnight(today)} ${filters}) AS today_count,
+        (SELECT max(p.updated_at) FROM publications p WHERE p.eligible) AS updated_at`,
+  ]);
+  const meta = one(metaRows);
 
-  const holders = await seatHolders(rows, now);
-  const items = rows.map((r) => (holders.has(r.id) ? { ...toFeedItemSummary(r), reason: null, sameEvent: holders.get(r.id)! } : toFeedItemSummary(r)));
-  await attachFeedDates(items, now);
+  const [holders, prefetchedDates] = await Promise.all([
+    seatHolders(rows, now),
+    rows.length ? attachFeedDatesForIds(rows.map((r) => r.id), now) : Promise.resolve(null),
+  ]);
+  const items = rows.map((r) => {
+    const item = holders.has(r.id) ? { ...toFeedItemSummary(r), reason: null, sameEvent: holders.get(r.id)! } : toFeedItemSummary(r);
+    if (prefetchedDates) {
+      item.dates = prefetchedDates.byItem.get(item.id) ?? [];
+      item.datesFrom = prefetchedDates.from;
+    }
+    return item;
+  });
   return {
     filters: { channel: query.channel, category: query.category, tag: query.tag, subjects: [...(query.subjects ?? [])], q, tab },
     items,

@@ -56,9 +56,11 @@ export async function calendarMonths(now: Date, subject: string): Promise<string
 export async function calendarPage(now: Date, month: string | null, subject: string): Promise<CalendarResponse | null> {
   const wanted = month ?? jstDate(now).slice(0, 7);
   if (!MONTH.test(wanted)) return null;
-  const months = await calendarMonths(now, subject);
+  const [months, items] = await Promise.all([
+    calendarMonths(now, subject),
+    deadlineRange(now, { from: monthStart(wanted), to: monthEnd(wanted), subject }),
+  ]);
   if (!months.includes(wanted)) return null;
-  const items = await deadlineRange(now, { from: monthStart(wanted), to: monthEnd(wanted), subject });
   const days = new Map<string, DeadlineView[]>();
   for (const item of items) {
     const bucket = days.get(item.day);
@@ -86,11 +88,16 @@ const compact = (day: string) => day.replace(/-/g, "");
 
 /** RFC 5545 folding: 75 octets per line, continuations start with a space, never split a character. */
 function fold(line: string): string[] {
+  // ASCII-only lines <= 75 chars never wrap (the common case for UID/DTSTAMP/DTSTART/TRANSP/END).
+  if (line.length <= 25) return [line];
   const out: string[] = [];
   let current = "";
   let bytes = 0;
-  for (const ch of line) {
-    const size = Buffer.byteLength(ch, "utf8");
+  for (let i = 0; i < line.length; i++) {
+    const cp = line.codePointAt(i)!;
+    const ch = cp > 0xffff ? line.slice(i, i + 2) : line[i]!;
+    if (cp > 0xffff) i += 1;
+    const size = cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4;
     if (bytes + size > 75) {
       out.push(current);
       current = " ";
@@ -108,8 +115,7 @@ function fold(line: string): string[] {
  * announcement is 15:30 where the event happens, whether that is Japan or the mainland — and an entry
  * without one is an all-day event on the announcement's own calendar day.
  */
-function event(v: DeadlineView, now: Date, host: string): string[] {
-  const stamp = now.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
+function event(v: DeadlineView, stamp: string, host: string): string[] {
   const timed = v.localTime !== null;
   const uid = `${v.itemId}-${v.kind}-${v.at.replace(/[^0-9A-Za-z]/g, "")}@${host}`;
   const description = [v.note, `来源：${v.source.name}`, itemUrl(v.itemId)].filter(Boolean).join("\n");
@@ -176,6 +182,7 @@ export async function calendarIcs(now: Date, subject?: string): Promise<string> 
   // Only a timed event carries a TZID, so only those need a definition in the file. An all-day event is
   // a date on the announcement's own calendar: no clock, no zone.
   const zones = [...new Set(items.filter((v) => v.localTime !== null).map((v) => v.timezone))].sort();
+  const stamp = now.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
   const lines = [
     "BEGIN:VCALENDAR",
     "VERSION:2.0",
@@ -190,7 +197,7 @@ export async function calendarIcs(now: Date, subject?: string): Promise<string> 
     "REFRESH-INTERVAL;VALUE=DURATION:PT6H",
     "X-PUBLISHED-TTL:PT6H",
     ...zones.flatMap(vtimezone),
-    ...items.flatMap((v) => event(v, now, host)),
+    ...items.flatMap((v) => event(v, stamp, host)),
     "END:VCALENDAR",
   ];
   return `${lines.flatMap(fold).join("\r\n")}\r\n`;

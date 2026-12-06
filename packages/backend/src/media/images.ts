@@ -20,6 +20,46 @@ const ORIGINAL_MAX_BYTES = 32 * 1024 * 1024;
 const ORIGINAL_MAX_ENTRIES = 32;
 const recentOriginals = new Map<string, { value: GuardedResponse; until: number }>();
 let originalBytes = 0;
+
+// Hot prepared renditions (covers, avatars) in RAM so repeated /api/img-proxy requests avoid disk/S3 I/O.
+// Only final (non-pendingAnimation) renditions are kept; convertAnimated evicts its key on replacement.
+const RENDITION_MEM_MAX_BYTES = 32 * 1024 * 1024;
+const RENDITION_MEM_MAX_ENTRIES = 256;
+const RENDITION_MEM_MAX_ITEM = 2 * 1024 * 1024;
+const renditionMem = new Map<string, PreparedImage>();
+let renditionMemBytes = 0;
+
+function readRenditionMem(key: string): PreparedImage | undefined {
+  const hit = renditionMem.get(key);
+  if (!hit) return undefined;
+  renditionMem.delete(key);
+  renditionMem.set(key, hit);
+  return hit;
+}
+
+function writeRenditionMem(key: string, img: PreparedImage): void {
+  if (img.pendingAnimation || img.body.length > RENDITION_MEM_MAX_ITEM) return;
+  const prev = renditionMem.get(key);
+  if (prev) {
+    renditionMemBytes -= prev.body.length;
+    renditionMem.delete(key);
+  }
+  while (renditionMem.size >= RENDITION_MEM_MAX_ENTRIES || renditionMemBytes + img.body.length > RENDITION_MEM_MAX_BYTES) {
+    const oldest = renditionMem.keys().next().value;
+    if (oldest === undefined) break;
+    renditionMemBytes -= renditionMem.get(oldest)!.body.length;
+    renditionMem.delete(oldest);
+  }
+  renditionMem.set(key, img);
+  renditionMemBytes += img.body.length;
+}
+
+function evictRenditionMem(key: string): void {
+  const prev = renditionMem.get(key);
+  if (!prev) return;
+  renditionMemBytes -= prev.body.length;
+  renditionMem.delete(key);
+}
 export interface PreparedImage {
   body: Buffer;
   type: string;
@@ -290,13 +330,21 @@ async function cachedImage(cache: ImageCache, key: string, body: Buffer, type: s
 
 async function produce(url: string, mode: string): Promise<PreparedImage> {
   const key = cacheKey(url, mode);
+  const mem = readRenditionMem(key);
+  if (mem) return mem;
   const cache = imageCache();
   const cached = await cache.read(key);
-  if (cached) return cachedImage(cache, key, cached.body, cached.type);
+  if (cached) {
+    const result = await cachedImage(cache, key, cached.body, cached.type);
+    writeRenditionMem(key, result);
+    return result;
+  }
   const res = await original(url);
   const image = await resizeImage(res.body, res.headers.get("content-type") ?? "", mode);
   await cache.write(key, image);
-  return cachedImage(cache, key, image.body, image.type);
+  const result = await cachedImage(cache, key, image.body, image.type);
+  writeRenditionMem(key, result);
+  return result;
 }
 
 /** Most frames × pixels an animation may have to be re-encoded (all frames are decoded at once). */
@@ -327,9 +375,11 @@ export async function convertAnimated(url: string, mode: string): Promise<number
     // Preparation finished, but this GIF cannot be converted or the original is smaller.
     // Keep it normally cached instead of repeatedly queueing the same immutable source.
     await cache.markPrepared(key);
+    evictRenditionMem(key);
     return 0;
   }
   await cache.replace(key, { body: webp, type: "image/webp" });
+  evictRenditionMem(key);
   return body.length - webp.length;
 }
 

@@ -11,7 +11,7 @@ import { coverOfMedia } from "./covers.ts";
 import { listedCondition } from "./scope.ts";
 import { itemUrl } from "./links.ts";
 import { hasItemPage, publicSourceName } from "./rules.ts";
-import { topicLinks, topicMembership } from "./topics.ts";
+import { matchTopics, topicLinks } from "./topics.ts";
 
 interface DetailRow extends ItemRow {
   body_html: string | null;
@@ -43,12 +43,12 @@ function withOutline(html: string): { html: string; outline: OutlineEntry[] } {
 }
 
 async function loadRow(id: string): Promise<DetailRow | null> {
-  const [row] = await sql<DetailRow[]>`
-    SELECT ${ITEM_COLUMNS}, a.body_html, a.body_text, a.body_status, tr.body_html AS tr_html, tr.complete AS tr_complete,
-      ${topicMembership()} AS topics
+  const [row] = await sql<Omit<DetailRow, "topics">[]>`
+    SELECT ${ITEM_COLUMNS}, a.body_html, a.body_text, a.body_status, tr.body_html AS tr_html, tr.complete AS tr_complete
     ${ITEM_FROM}
     WHERE p.article_id = ${id}`;
-  return row ?? null;
+  if (!row) return null;
+  return { ...row, topics: matchTopics(row.tags ?? [], row.title, row.original_title) };
 }
 
 /**
@@ -106,11 +106,23 @@ export async function loadItemDetail(id: string, language: "zh" | "original" = "
     return { kind: "found", item, row };
   }
 
-  const related = await sql<StoryRef[]>`
-    SELECT DISTINCT st.public_id::text AS "publicId", st.title
-    FROM fact_articles fa JOIN facts f ON f.id = fa.fact_id JOIN stories st ON st.id = f.story_id
-    WHERE fa.article_id = ${id} AND fa.role <> 'mention' AND st.merged_into IS NULL
-    LIMIT 6`;
+  const from = jstDate(now);
+  const [related, groupRow, holders, dates] = await Promise.all([
+    sql<StoryRef[]>`
+      SELECT DISTINCT st.public_id::text AS "publicId", st.title
+      FROM fact_articles fa JOIN facts f ON f.id = fa.fact_id JOIN stories st ON st.id = f.story_id
+      WHERE fa.article_id = ${id} AND fa.role <> 'mention' AND st.merged_into IS NULL
+      LIMIT 6`,
+    row.fact_id
+      ? sql<{ public_id: string; reports: number; sources: number }[]>`
+          SELECT f.public_id, count(p.article_id) AS reports, count(DISTINCT p.source_id) AS sources
+          FROM facts f JOIN publications p ON p.fact_id = f.id
+          WHERE f.id = ${row.fact_id} AND ${listedCondition(now)}
+          GROUP BY f.public_id`
+      : Promise.resolve([]),
+    seatHolders([row], now),
+    deadlineRange(now, { from, to: addDays(from, 730), itemIds: [row.id] }),
+  ]);
 
   let x: SiteItemDetail["x"] = null;
   let reading: Pick<SiteItemDetail, "body" | "outline" | "hasTranslation" | "bodyLanguage"> = { body: null, outline: [], hasTranslation: false, bodyLanguage: "original" };
@@ -132,27 +144,21 @@ export async function loadItemDetail(id: string, language: "zh" | "original" = "
   }
 
   let group: SiteItemDetail["group"] = null;
-  if (row.fact_id) {
-    const [g] = await sql<{ public_id: string; reports: number; sources: number }[]>`
-      SELECT f.public_id, count(p.article_id) AS reports, count(DISTINCT p.source_id) AS sources
-      FROM facts f JOIN publications p ON p.fact_id = f.id
-      WHERE f.id = ${row.fact_id} AND ${listedCondition(now)}
-      GROUP BY f.public_id`;
-    if (g) {
-      group = {
-        factId: g.public_id,
-        reportCount: Number(g.reports),
-        additionalSourceCount: Math.max(0, Number(g.sources) - 1),
-      };
-    }
+  const g = groupRow[0];
+  if (g) {
+    group = {
+      factId: g.public_id,
+      reportCount: Number(g.reports),
+      additionalSourceCount: Math.max(0, Number(g.sources) - 1),
+    };
   }
 
   // The reason goes with the seat; a report yielding it points to the one holding it.
-  const sameEvent = (await seatHolders([row], now)).get(row.id) ?? null;
+  const sameEvent = holders.get(row.id) ?? null;
   const item: SiteItemDetail = {
     ...summary,
-    datesFrom: jstDate(now),
-    dates: await deadlineRange(now, { from: jstDate(now), to: addDays(jstDate(now), 730), itemIds: [row.id] }),
+    datesFrom: from,
+    dates,
     x,
     ...(sameEvent ? { reason: null, sameEvent } : {}),
     readingMode: "full",
