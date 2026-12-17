@@ -129,14 +129,12 @@
 .oshi > a:hover, .oshi > a:focus-visible { flex: 4.5; }
 .oshi > a:hover .nm span, .oshi > a:focus-visible .nm span { opacity: 1; transform: none; }
 
-/* 乐队名牌：悬停时浮出官方字标。应援色在底边，纸色衬底；浅色墨的字标换黑底。 */
 .tip {
   display: none;
   position: absolute; z-index: 60; bottom: calc(100% + 14px); left: 50%; width: max-content; max-width: 320px; pointer-events: none;
   background: var(--paper); color: var(--paper-ink); padding: 14px 18px 10px; border-bottom: 6px solid var(--c);
   box-shadow: 4px 4px 0 var(--ink); opacity: 0; transform: translate(-50%, 8px) rotate(-1.5deg); transition: opacity .18s, transform .25s cubic-bezier(.25,1,.5,1);
 }
-.tip.dark { background: #141216; color: #f3efe6; }
 .tip img { height: 78px; max-width: 280px; object-fit: contain; margin: 0 auto; }
 .tip .cap { display: flex; justify-content: space-between; gap: 14px; margin-top: 9px; padding-top: 7px; border-top: 1px solid currentColor; border-color: color-mix(in srgb, currentColor 20%, transparent); font-size: 11.5px; font-weight: 800; }
 .tip .cap i { font-style: normal; font-family: var(--font-mono); font-weight: 600; opacity: .55; }
@@ -294,9 +292,8 @@ a:hover > .tip.l, a:hover > .tip.r, a:focus-visible > .tip.l, a:focus-visible > 
 .sn-top .countdown { margin: 0; font-size: 10px; }
 .ticket .meta { color: #5f5a62; font-size: 10px; }
 .ticket .band { color: var(--paper-ink); filter: none; }
-.band-logo { display: inline-flex; align-items: center; justify-content: center; padding: 4px 8px; }
+.band-logo { display: inline-flex; align-items: center; justify-content: center; max-width: 100%; color-scheme: light; }
 .band-logo img { height: 64px; width: auto; object-fit: contain; max-width: 100%; }
-.band-logo.dark-logo { background: #141216; }
 .tip { max-width: min(280px, calc(100vw - 36px)); }
 .tip .band-logo img { height: 78px; }
 .chip-band .tip .band-logo img { height: 40px; }
@@ -314,8 +311,7 @@ a:hover > .tip.l, a:hover > .tip.r, a:focus-visible > .tip.l, a:focus-visible > 
    while the bars scroll sideways on a phone, and the labels live in the bottom padding so they aren't clipped. */
 .equalizer { --plate: 26px; height: calc(130px + var(--plate) + 10px); padding-bottom: calc(var(--plate) + 10px); border-bottom: 0;
   background: linear-gradient(var(--ink), var(--ink)) 0 calc(100% - var(--plate) - 8px) / 100% 2px no-repeat; }
-.eq-logo { position: absolute; left: 2px; right: 2px; top: calc(100% + 6px); height: var(--plate); padding: 2px 3px; background: var(--paper); box-shadow: 1px 1px 0 rgb(0 0 0 / .25); border-top: 3px solid var(--c); pointer-events: none; }
-.eq-logo.dark-logo { background: #141216; }
+.eq-logo { position: absolute; left: 2px; right: 2px; top: calc(100% + 6px); height: var(--plate); pointer-events: none; }
 .eq-logo img { display: block; width: 100%; height: 100%; object-fit: contain; }
 @keyframes eq-wave { from { transform: scaleY(.72); } to { transform: scaleY(1); } }
 .theme-seg { display: grid; grid-template-columns: 1fr 1fr 1fr; border: 1.5px solid var(--ink); }
@@ -342,9 +338,8 @@ a:hover > .tip.l, a:hover > .tip.r, a:focus-visible > .tip.l, a:focus-visible > 
 .feed-filters input { border: 1.5px solid var(--line-strong); }
 .flyer-home .feed-filters [role="tablist"] { flex-wrap: wrap; }
 .topic-poster { background: var(--paper); color: var(--paper-ink); padding: 24px !important; margin: 18px 6px 30px 0; border: 2px solid var(--paper-ink); box-shadow: 6px 6px 0 var(--band-accent); }
-.topic-poster .band-logo img { height: 72px; max-width: 220px; }
+.topic-poster .band-logo img { height: auto; max-height: 72px; max-width: min(220px, 100%); }
 .topic-poster :is(.text-ink, .text-ink-4, .text-ink-3) { color: var(--paper-ink); }
-.topic-poster .band-logo { padding: 8px; }
 .hot-rank { font-family: var(--font-display); font-size: 34px; font-weight: 400; color: transparent; -webkit-text-stroke: 1px var(--ink-3); }
 .hot-rank.rank-1 { color: var(--pink); -webkit-text-stroke: 0; }
 .hot-rank.rank-2, .hot-rank.rank-3 { -webkit-text-stroke-color: var(--pink); }

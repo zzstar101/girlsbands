@@ -208,7 +208,7 @@
 | 跑马灯 `Ticker` | 黄底墨字，左端墨底黄字 `NEXT` + 闪烁粉点；内容是未来几天的截止（`MM/DD HH:MM` Anton + 标题）；复制一份做无缝循环，第二份 `aria-hidden` | 新增 `components/shell/Ticker.tsx` |
 | 首屏 `HomeHero` | 左列（.82fr）：期号框 `ISSUE MM.DD` + 等宽更新时间；随机口号 `HeroCopy`；黄贴纸写收录的三个企划；介绍段；统计行（本周截止 / 30 天内日程 / 收录乐队 / 信源）。右列（1.18fr）：`HeroSide` 四种看法。背后追光与网点 | `routes/home.tsx`、`features/feed/HeroCopy.tsx`、`features/feed/HeroSide.tsx` |
 | 票根 `Ticket` | 纸色；左缘 7px 应援色；主券：种类标签（墨底；截止类粉底）+ 乐队名 + 两行标题 + 等宽 JST 时刻 + 倒计时；存根 92px：`D-` + Anton 52px 天数，48 小时内存根变黄 | 新增 `features/feed/Ticket.tsx` |
-| 均衡器 `BandEqualizer` | 16 支乐队（不含企划与游戏），柱高 = 近 7 天消息数（最低 14%）；柱顶 Anton 计数；悬停柱变宽 4.5 倍、显示名字、浮出 logo 名牌 | 替换 `features/feed/ProjectRail.tsx` 上方，新增 |
+| 均衡器 `BandEqualizer` | 每支乐队一柱（不含企划与游戏），柱高 = 近 7 天消息数（最低 14%）；柱顶 Anton 计数，横轴下方直接放透明字标；悬停柱变宽 4.5 倍、显示名字、浮出 logo 名牌 | `features/feed/BandEqualizer.tsx` |
 | logo 名牌 `BandTip` | 纸色浮卡，底边 6px 应援色，4px 墨色硬阴影，-1.5°；官方 logo 高 78px（名牌上 40px）+ 名称 + 色号；`manifest.json` 里 `onDark: true` 的 logo 改黑底 | 新增 `components/ui/BandTip.tsx` |
 | 企划海报 | 纸色，顶部半透明黄胶带，轻微旋转，6px 应援色硬阴影；`PROJECT 0N` + 乐队数、官方 logo、最新一条、成员应援色方块、底栏「今天 / 30 天内截止」 | `features/feed/ProjectRail.tsx` |
 | 追踪入口 | 2px 墨线四格；Anton 58px 描边大字（`LIVE` 等），右上角计数；票务格描边为粉、计数黄底并呼吸；悬停整格粉底、字填白 | `features/feed/TrackRail.tsx` |
@@ -238,6 +238,7 @@
 - **截止雷达**（`routes/deadlines.tsx`）：每天一个日期头；每行就是侧栏雷达行的放大版；48 小时内整行左侧黄块；顶部一排票根（最近三件）。
 - **条目详情**（`routes/item.tsx`）：标题区用卡片头部那一套（印章、名牌、关注度）；有日期的条目在标题下放一张票根；正文排版（`.prose`）不动，只把链接色换成粉。
 - **全部消息 / 搜索**（`routes/all.tsx`）：和首页信息流同一套卡片与日期头，没有首屏。
+- **声优日常**（`routes/seiyuu.tsx`）：头像右侧第一行是声优名与「饰 角色名」，第二行是账号与时间。右上角优先用所属组合的字标（反田叶月用 sumimi，不用企划标），手机也保留。卡片和乐队筛选栏均用透明 SVG 字标，按原比例显示，不铺底色，深浅主题靠墨色和轮廓线保持可读。点声优名只看本人，点角色名去已有的角色页，点字标去对应乐队或企划页。
 - **热议榜**（`routes/hot.tsx`）：放大版热议列表，排名数字 64px。
 - **日报**（`features/report/`）：报头换成刊头样式（logo + 期号框 + 3px 墨线），正文版式不动。
 - **后台**（`routes/admin/`）：不换皮，只换 logo 与主色令牌。
@@ -274,7 +275,7 @@
 | 跑马灯、`NEXT UP` 票根、侧栏截止卡与雷达 | 未来 30 天的截止（已有） | 首页 loader 并行读 `/api/site/deadlines?horizon=30`，取前几条 |
 | 均衡器 | 每支乐队近 7 天的公开条数 | 新字段 `bandWeek: Record<entityId, number>`，按 `hasItemPage` 过滤（下架的不算） |
 | 企划海报 | 每个企划的最新一条标题、今日条数、30 天内截止数 | 同上，按 `seriesOf(id)` 聚合 |
-| 名牌 logo | `assets/band-logos/<id>.png` 与 `manifest.json` 的 `onDark` | web 构建时把这批 PNG 作为静态资源带上（或由 API 以 `/brand/band/<id>.png` 输出），不要在前端硬编码尺寸 |
+| 乐队与企划字标 | `assets/band-logos/<id>.svg` | 网站统一使用透明矢量字标，不另铺底板。均衡器随页面主题切换墨色；企划海报、详情页海报、出演栏与悬浮名牌始终是纸色，字标固定用浅底版本。 |
 
 倒计时只在客户端跑（`Date.now()` 对 JST 时刻），服务端渲染时先输出「剩 N 天」，水合后再开始每秒更新，避免水合不一致。
 

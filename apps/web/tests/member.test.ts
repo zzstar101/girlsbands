@@ -1,7 +1,7 @@
 // 「角色」名录的静态展开：主题页的角色段与 /members 目录都靠它把 industry 的两份表摊成页面上的分组。
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { memberPath, membersOfSubject } from "../app/features/topic/member.ts";
+import { memberPath, membersOfSubject, roleForActor } from "../app/features/topic/member.ts";
 
 test("membersOfSubject: 乐队就是它自己，成员按 MEMBER_ENTITIES 顺序", () => {
   const bands = membersOfSubject("togenashi-togeari");
@@ -48,4 +48,15 @@ test("membersOfSubject: 方向页与不认识的 id 没有角色", () => {
 
 test("memberPath", () => {
   assert.equal(memberPath("nina-iseri"), "/member/nina-iseri");
+});
+
+test("声优日常按所属乐队和声优写法找角色，不串团、不重复同名身份", () => {
+  assert.deepEqual(roleForActor("mygo", "羊宮妃那"), { name: "高松灯", href: "/member/tomori-takamatsu", group: null });
+  assert.equal(roleForActor("ave-mujica", "羊宮妃那"), null);
+  assert.equal(roleForActor("mugendai-mewtype", "仲町あられ"), null);
+});
+
+test("反田叶月饰演 sumimi 的纯田真奈，保留企划归属，不生成角色页链接", () => {
+  assert.deepEqual(roleForActor("bang-dream", "反田叶月"), { name: "纯田真奈", href: null, group: "sumimi" });
+  assert.equal(roleForActor("mygo", "反田叶月"), null);
 });

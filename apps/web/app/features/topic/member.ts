@@ -3,6 +3,7 @@
 // 成员不是抓取主体，名字与担当写在 industry/members.ts，只是页面上的静态名录（和乐队字标一样，
 // web 允许直接读 industry/，报道数才走后端 HTTP）。
 import { MEMBER_ENTITIES, type MemberEntity } from "@girlsbands/industry/members";
+import { PROJECT_CAST } from "@girlsbands/industry/glossary-members";
 import { ENTITIES, seriesOf } from "@girlsbands/industry/taxonomy";
 
 export interface SubjectMember {
@@ -49,4 +50,15 @@ export function membersOfSubject(subject: string): SubjectBand[] {
 /** 角色页地址。 */
 export function memberPath(id: string): string {
   return `/member/${id}`;
+}
+
+export function roleForActor(band: string, actor: string) {
+  const member = MEMBER_ENTITIES.find((entry) => entry.band === band && entry.actor.forms.includes(actor));
+  if (member) {
+    const name = member.forms[0];
+    if (!name || name === member.actor.forms[0]) return null;
+    return { name, href: memberPath(member.id), group: null };
+  }
+  const cast = PROJECT_CAST.find((entry) => entry.project === band && entry.forms.includes(actor));
+  return cast ? { name: cast.character, href: null, group: cast.group } : null;
 }

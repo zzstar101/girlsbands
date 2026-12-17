@@ -8,9 +8,9 @@
 import type { GlossaryEntry } from "./glossary.ts";
 
 /** 企划关联、但不属于本站乐队角色页名单的演员；不能为开页面而伪造乐队归属。 */
-export const PROJECT_CAST: readonly GlossaryEntry[] = [
+export const PROJECT_CAST: readonly (GlossaryEntry & { project: string; group: string; character: string })[] = [
   // BanG Dream! まな（sumimi）のCV: https://anime.bang-dream.com/mygo/character/mana/
-  { kind: "member", forms: ["反田叶月", "反田葉月", "たんだはづき", "Hazuki Tanda", "Tanda Hazuki"] },
+  { kind: "member", forms: ["反田叶月", "反田葉月", "たんだはづき", "Hazuki Tanda", "Tanda Hazuki"], project: "bang-dream", group: "sumimi", character: "纯田真奈" },
 ];
 
 export const MEMBERS: readonly GlossaryEntry[] = [

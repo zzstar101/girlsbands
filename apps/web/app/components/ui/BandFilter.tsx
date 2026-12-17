@@ -2,10 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { ENTITIES } from "@girlsbands/industry/taxonomy";
-import { bandLogo } from "./BandTip";
-
-// トゲナシトゲアリ 的字标一半是白的，浅底上看不见（同 BandEqualizer 的 DARK_PLATE）。
-export const DARK_PLATE = new Set(["togenashi-togeari"]);
+import { bandVector } from "./BandTip";
 
 /**
  * 乐队筛选：一排乐队 logo，不写字（站主 2026-10-08）。始终只占一行（站主：不要两行），放不下就横向滑；
@@ -55,17 +52,16 @@ export function BandFilter({ bands, active, hrefOf, label = "按乐队筛选" }:
       className="-mx-4 overflow-x-auto overscroll-x-contain px-4 pb-1 pt-0.5 [scrollbar-width:none] lg:mx-0 lg:px-0.5 [&::-webkit-scrollbar]:hidden">
       <div className="flex w-max gap-1.5">
         <Link to={hrefOf(null)} replace prefetch="intent" aria-current={active === "all" ? "page" : undefined}
-          className={`${tile(active === "all")} border-t-[#141216] bg-[var(--paper)] text-[12px] font-bold text-[#141216]`}>
+          className={`${tile(active === "all")} border-t-ink text-[12px] font-bold text-ink`}>
           全部
         </Link>
         {bands.map((b) => {
-          const logo = bandLogo(b.id, "sm");
+          const logo = bandVector(b.id);
           const accent = ENTITIES[b.id]?.accent ?? "var(--ink)";
-          const dark = !!logo && (logo.onDark || DARK_PLATE.has(b.id));
           return (
             <Link key={b.id} to={hrefOf(b.id)} replace prefetch="intent" title={b.name} aria-label={b.name}
               aria-current={active === b.id ? "page" : undefined}
-              className={`${tile(active === b.id)} ${dark ? "bg-[#141216]" : "bg-[var(--paper)]"}`} style={{ borderTopColor: accent }}>
+              className={tile(active === b.id)} style={{ borderTopColor: accent }}>
               {logo
                 ? <img src={logo.src} width={logo.width} height={logo.height} alt="" loading="lazy" decoding="async" className="h-5 w-auto max-w-[72px] object-contain" />
                 : <span className="text-[12px] font-bold text-ink">{b.name}</span>}

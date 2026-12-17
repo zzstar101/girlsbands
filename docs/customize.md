@@ -149,7 +149,7 @@
 - `types.ts`：三封信的数据契约（确认信、截止提醒、精选摘要）。**模板只消费这里的数据，不查库、不拼 URL。**
 - `layout.ts`：**排版标尺**（间距 / 字号 / 行高 / 圆角 / 宽度）与两个颜色助手（`soften` / `inkOn`），所有外观都只能从这里取数字，写死的 px 会被 `tests/email-templates.test.ts` 拦下。
 - `hero.ts`：头图的**规格**（画布 1200×450、颜色校验、token 编解码）与**官方 logo 的入库契约**（`HeroSpec.logo` 是乐队 id，不是 URL）。画面本身在 `apps/api/src/og/hero.ts`（版式、装饰、挑底），标题牌与日期牌在 `apps/api/src/og/title.ts`，正文用的句柄在 `industry/email/title.ts`；判据与实测见 [邮件订阅](subscribe.md#头图是这一版的核心装置)。
-- `assets/band-logos/`：各乐队官方字标的**入库副本**（`<乐队 id>.png` + `manifest.json`），由 `bun scripts/fetch-band-logos.ts` 抓一次生成；加了新乐队就补一条直链再跑一次，**平时渲染不出网**。它是顶层 `assets/`，不在行业包里——logo 是艺术资源，不是配置。
+- `assets/band-logos/`：各乐队官方字标的**入库副本**（`<乐队 id>.png` + `manifest.json`），由 `bun scripts/fetch-band-logos.ts` 抓一次生成；加了新乐队就补一条直链再跑一次，另为网站提供同名透明 SVG（见 `assets/band-logos/README.md`），**平时渲染不出网**。它是顶层 `assets/`，不在行业包里——logo 是艺术资源，不是配置。
 - `assets/og-fonts/`：OG 图与头图用的 5 个子集字体（Noto Sans SC 两档、Noto Sans JP 两档、显示字体 Dela Gothic One），由 `bun scripts/og/build-og-jp-font.ts` 生成，版权与许可见该目录的 `LICENSE`。**改文案用字（新乐队名、新标签）后要重跑这个脚本**，否则 satori 只会画出豆腐块。
 - `styles/*.ts`：外观。现在只有 `cover`（封面：通栏头图 + 最短正文），用 `.env` 的 `EMAIL_STYLE` 选，默认 `cover`。加一套新外观见 [邮件订阅](subscribe.md#加一套新外观)。
 - 信件正文里的措辞（“抽选什么时候截止”“今天有哪些值得看的”）在 `packages/backend/src/subscriptions/content.ts`，因为那里才知道数据长什么样。

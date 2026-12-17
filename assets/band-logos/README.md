@@ -4,7 +4,9 @@
 文件名就是主体 id，和 `industry/taxonomy.ts` 里 `ENTITIES` 的键一一对应（22 个）。
 
 - `<id>.png`：处理后的图。裁掉了透明边距、保留了 alpha、最长边不超过 1200px。
-- `manifest.json`：渲染代码读这份清单，不要硬编码尺寸。
+- `manifest.json`：PNG 原图清单，渲染代码从这里读尺寸。
+- `<id>.svg`：网站通用的透明字标。按上面的 PNG 提取轮廓并分色描摹，简化了细节和渐变，并非官方矢量源文件。黑场通过 SVG 内的 `prefers-color-scheme` 调整墨色或描边，跟随所在区域的 `color-scheme`。更新 PNG 后需单独更新对应 SVG，抓取脚本不会覆盖它。
+- `sumimi.svg`：声优日常里反田叶月的组合字标。按 [BanG Dream! Wiki 收录的透明 PNG](https://bandori.miraheze.org/wiki/File:Sumimi_logo.png) 描摹轮廓、近似还原渐变并收紧画布，不是官方发布的矢量源文件。sumimi 不是独立主题，不进 PNG 清单。
 
 ## manifest.json
 

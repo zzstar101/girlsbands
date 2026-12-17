@@ -14,7 +14,8 @@ import type { Screen } from "../components/shell/screens";
 import { BandFilter } from "../components/ui/BandFilter";
 import { EmptyState } from "../components/ui/Page";
 import { SourceAvatar } from "../components/ui/SourceAvatar";
-import { SeiyuuPostCard, personName } from "../features/seiyuu/SeiyuuPostCard";
+import { CastRole, SeiyuuPostCard, personName } from "../features/seiyuu/SeiyuuPostCard";
+import { roleForActor } from "../features/topic/member";
 import { XLogo } from "../features/item/XPostCard";
 
 export const handle: Screen = { home: "feed", name: "声优日常" };
@@ -128,17 +129,23 @@ function Sentinel({ onVisible, loading }: { onVisible: () => void; loading: bool
 /** 只看一个人时的页头：大头像、名字、@ 和去 X 主页的链接。 */
 function AccountHeader({ account }: { account: NonNullable<SeiyuuResponse["accountInfo"]> }) {
   const band = ENTITIES[account.band];
+  const name = personName(account.name);
+  const role = roleForActor(account.band, name);
   return (
     <div className="card mb-4 flex items-center gap-3.5 p-4" style={{ ["--x-accent" as string]: band?.accent ?? "var(--accent)" }}>
       <span className="x-avatar shrink-0">
         <span className="flex rounded-full">
-          <SourceAvatar name={personName(account.name)} avatarUrl={account.avatarUrl} size={56} />
+          <SourceAvatar name={name} avatarUrl={account.avatarUrl} size={56} />
         </span>
       </span>
       <div className="min-w-0 flex-1">
-        <div className="truncate text-[18px] font-bold text-ink">{personName(account.name)}</div>
+        <div className="flex flex-wrap items-baseline gap-x-2">
+          <span className="truncate text-[18px] font-bold text-ink">{name}</span>
+          {role && <CastRole role={role} />}
+        </div>
         <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[13px] text-ink-4">
           {account.handle && <span>@{account.handle}</span>}
+          {role?.group && <span>{role.group}</span>}
           {band && (
             <Link viewTransition to={`/topics/${account.band}`} className="font-semibold transition-colors hover:text-accent">
               {band.displayTag ?? band.name}
@@ -153,7 +160,7 @@ function AccountHeader({ account }: { account: NonNullable<SeiyuuResponse["accou
           </a>
         )}
         <Link viewTransition to={listPath("/seiyuu", { band: account.band })} className="text-accent transition-colors hover:text-accent-ink">
-          看整支乐队 →
+          {band?.kind === "project" ? "看整个企划" : "看整支乐队"} →
         </Link>
       </div>
     </div>

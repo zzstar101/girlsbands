@@ -1,4 +1,4 @@
-// 声优日常里的一条帖子，照 X 的样子画：头像在左，名字、@、时间一行，然后是帖子正文、图片、
+// 声优日常里的一条帖子，照 X 的样子画：头像在左，名字与角色、@ 与时间各一行，然后是帖子正文、图片、
 // 引用的帖子，最后是「在 X 上看」。没有 AI 导读：外语帖默认显示中文译文，正文上方一行
 // 「由 少女乐队's 翻译 · 显示原文」可以切回原文（X 上是「由 Grok 翻译」）。整张卡点进站内
 // 详情页；头像和名字留在这一页，只看这一个人。
@@ -6,10 +6,12 @@ import { useState, type CSSProperties, type MouseEvent } from "react";
 import { Link, useNavigate } from "react-router";
 import type { SeiyuuPost } from "@girlsbands/contracts/site";
 import { ENTITIES } from "@girlsbands/industry/taxonomy";
+import { bandVector } from "../../components/ui/BandTip";
 import { SourceAvatar } from "../../components/ui/SourceAvatar";
 import { fullDateTime, relativeTime } from "../../lib/format";
 import { MediaGallery } from "../item/MediaGallery";
 import { XLogo } from "../item/XPostCard";
+import { roleForActor } from "../topic/member";
 import { InlineWordmark } from "../../components/Logo";
 
 /** 信源名里给编辑看的「X」后缀（「朱李 X」）在时间线上是多余的。 */
@@ -20,6 +22,14 @@ export function personName(name: string): string {
 /** 只看这一个账号的地址。 */
 export function accountHref(id: string): string {
   return `/seiyuu?account=${encodeURIComponent(id)}`;
+}
+
+export function CastRole({ role }: { role: NonNullable<ReturnType<typeof roleForActor>> }) {
+  return (
+    <span className="shrink-0 text-[12.5px] text-ink-3">
+      饰 {role.href ? <Link to={role.href} viewTransition className="font-semibold hover:text-accent hover:underline">{role.name}</Link> : role.name}
+    </span>
+  );
 }
 
 function RetweetIcon() {
@@ -53,12 +63,15 @@ export function SeiyuuPostCard({ post }: { post: SeiyuuPost }) {
   // 一张卡一个开关：正文和引用帖一起在译文、原文之间切。
   const [original, setOriginal] = useState(false);
   const x = post.x;
-  const name = x?.authorName || personName(post.account.name);
+  const actor = personName(post.account.name);
   const handle = x?.handle || post.account.handle;
+  const name = x?.authorName && x.authorName !== handle ? x.authorName : actor;
   const avatar = x?.avatarUrl ?? post.account.avatarUrl;
   // 发版那一分钟里，缓存着的旧接口响应还没有 postedAt：退回旧的取法，别让整页 500。
   const at = (post.postedAt as string | undefined) ?? post.publishedAt ?? post.timelineAt;
   const band = ENTITIES[post.band];
+  const role = roleForActor(post.band, actor);
+  const logo = bandVector(role?.group ?? post.band);
   const style = { "--x-accent": band?.accent ?? "var(--accent)" } as CSSProperties;
   const detail = `/items/${post.id}`;
   const quoted = x?.quoted?.text ? x.quoted : null;
@@ -87,16 +100,25 @@ export function SeiyuuPostCard({ post }: { post: SeiyuuPost }) {
             <span className="truncate">{x.retweetedBy.authorName || `@${x.retweetedBy.handle}`} 转发了</span>
           </div>
         )}
-        <div className="flex min-w-0 items-baseline gap-1.5 text-[14.5px] leading-snug">
-          <Link to={accountHref(post.account.id)} viewTransition className="min-w-0 truncate font-bold text-ink hover:underline">
-            {name}
-          </Link>
-          {handle && <span className="min-w-0 truncate text-ink-4">@{handle}</span>}
-          <span aria-hidden="true" className="shrink-0 text-ink-4">·</span>
-          <time dateTime={at} title={fullDateTime(at)} className="shrink-0 text-ink-4">
-            {relativeTime(at)}
-          </time>
-          {band && <span className="ml-auto hidden shrink-0 pl-2 text-[11.5px] font-semibold text-ink-4 sm:inline">{band.displayTag ?? band.name}</span>}
+        <div className="flex items-center gap-2 leading-snug">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-baseline gap-2">
+              <Link to={accountHref(post.account.id)} viewTransition className="truncate text-[15px] font-bold text-ink hover:underline">
+                {name}
+              </Link>
+              {role && <CastRole role={role} />}
+            </div>
+            <div className="mt-0.5 flex items-baseline gap-1.5 text-[12.5px] text-ink-4">
+              {handle && <><span className="truncate">@{handle}</span><span aria-hidden="true">·</span></>}
+              <time dateTime={at} title={fullDateTime(at)} className="shrink-0">{relativeTime(at)}</time>
+            </div>
+          </div>
+          {band && logo && (
+            <Link to={`/topics/${post.band}`} viewTransition title={role?.group ?? band.name} className="flex min-h-10 shrink-0 items-center hover:outline-2">
+              <img src={logo.src} width={logo.width} height={logo.height} alt={role?.group ?? band.name} loading="lazy" decoding="async"
+                className="h-auto max-h-7 w-auto max-w-[76px] sm:max-h-8 sm:max-w-[96px]" />
+            </Link>
+          )}
         </div>
         {x?.replyTo && <div className="mt-0.5 text-[13px] text-ink-4">回复 <span className="text-accent">@{x.replyTo}</span></div>}
 
