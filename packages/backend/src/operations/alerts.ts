@@ -213,6 +213,29 @@ async function providerFindings(): Promise<Finding[]> {
       detail: `最近 1 小时被拒 ${p.n} 次：${p.last}`,
     });
   }
+  // Upstream 5xx outages (a 6-hour window covers the max source backoff so alerts stay steady until recovery).
+  const outages = await sql<{ service: string; failed: number; ok: number; last: string }[]>`
+    SELECT service,
+           count(*) FILTER (WHERE status = 'failed' AND error ~* 'HTTP 5\\d\\d\\M')::int AS failed,
+           count(*) FILTER (WHERE status = 'received')::int AS ok,
+           (array_agg(left(error, 200) ORDER BY started_at DESC) FILTER (WHERE status = 'failed' AND error ~* 'HTTP 5\\d\\d\\M'))[1] AS last
+    FROM receipt_attempts
+    WHERE started_at > now() - interval '6 hours'
+    GROUP BY 1
+    HAVING count(*) FILTER (WHERE status = 'failed' AND error ~* 'HTTP 5\\d\\d\\M') >= 5
+       AND count(*) FILTER (WHERE status = 'failed' AND error ~* 'HTTP 5\\d\\d\\M') > count(*) FILTER (WHERE status = 'received') * 4`;
+  for (const p of outages) {
+    const fxHint = p.service === "socialdata" && process.env.FXTWITTER_FALLBACK_ENABLED === "true";
+    out.push({
+      key: `provider.outage.${p.service}`,
+      level: "today",
+      title: `${providerName(p.service)} 接口大面积报错（近 6 小时失败 ${p.failed} 次）`,
+      impact: fxHint ? `${providerStops(p.service)}；已启用 fxtwitter 兜底继续尝试抓取` : providerStops(p.service),
+      heals: fxHint ? "会随上游恢复；兜底期间每小时尝试抓取一次" : "会随上游恢复，但期间不会有新内容",
+      action: `可查看${providerConsole(p.service)}公告；持续过久再排查或切换备用方案`,
+      detail: `近 6 小时 HTTP 5xx 失败 ${p.failed} 次 / 成功 ${p.ok} 次：${p.last}`,
+    });
+  }
   const capped = await sql<{ service: string; per_day: number; used: number }[]>`
     SELECT b.service, b.per_day, count(a.id)::int AS used FROM budgets b
     JOIN receipt_attempts a ON a.service = b.service AND a.origin = 'live' AND a.started_at > now() - interval '1 day'

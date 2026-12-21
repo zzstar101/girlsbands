@@ -1,12 +1,13 @@
 // Ops alerts reach the site's operators: a problem is announced once, repeated no more than its level
 // allows (hourly for reader impact), closed with one recovery message.
-import { tag } from "./setup.ts";
+import { tag, stub } from "./setup.ts";
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { closeDb, sql } from "@girlsbands/backend/db";
 import { upsertMaterial } from "@girlsbands/backend/content/materials";
 import { MAX_CHARS } from "@girlsbands/backend/editorial/translate";
 import { getBoss, stopBoss } from "@girlsbands/backend/jobs/queue";
+import { sendAlert } from "@girlsbands/backend/notify/feishu";
 import { checkAlerts, collectFindings, sendDigest } from "@girlsbands/backend/operations/alerts";
 import { runsOverview } from "@girlsbands/backend/admin/runs";
 
@@ -255,5 +256,83 @@ test("the ops digest does not describe unknown paid work as harmless or already 
     if (enabled === undefined) delete process.env.FEISHU_INTERNAL_ENABLED;
     else process.env.FEISHU_INTERNAL_ENABLED = enabled;
     await sql`DELETE FROM receipts WHERE logical_key='digest-unknown-impact'`;
+  }
+});
+
+test("provider HTTP 5xx outages alert once failure rate stays high over 6 hours", async () => {
+  const now = Date.now();
+  const [receipt] = await sql<{ id: number }[]>`INSERT INTO receipts(logical_key,service,purpose,status)
+    VALUES(${`outage-5xx-${T}`},'socialdata','source_fetch','failed') RETURNING id`;
+  try {
+    for (let i = 0; i < 4; i++) {
+      await sql`INSERT INTO receipt_attempts(receipt_id,service,attempt,status,error,started_at)
+        VALUES(${receipt!.id},'socialdata',${i + 1},'failed','socialdata HTTP 500: {"status":"error"}',${new Date(now - i * 60_000)})`;
+    }
+    assert.equal((await collectFindings(now)).find((f) => f.key === "provider.outage.socialdata"), undefined, "fewer than 5 failures does not alert");
+
+    await sql`INSERT INTO receipt_attempts(receipt_id,service,attempt,status,error,started_at)
+      VALUES(${receipt!.id},'socialdata',5,'failed','socialdata HTTP 500: {"status":"error"}',${new Date(now - 5 * 60_000)})`;
+    let finding = (await collectFindings(now)).find((f) => f.key === "provider.outage.socialdata");
+    assert.equal(finding?.level, "today");
+    assert.match(finding!.title, /SocialData.*报错.*5 次/);
+
+    // Once recoveries bring the error rate under 80%, the outage clears.
+    for (let i = 0; i < 2; i++) {
+      await sql`INSERT INTO receipt_attempts(receipt_id,service,attempt,status,started_at)
+        VALUES(${receipt!.id},'socialdata',${10 + i},'received',${new Date(now - i * 60_000)})`;
+    }
+    finding = (await collectFindings(now)).find((f) => f.key === "provider.outage.socialdata");
+    assert.equal(finding, undefined, "partial recovery drops below the 80% outage threshold");
+  } finally {
+    await sql`DELETE FROM receipt_attempts WHERE receipt_id = ${receipt!.id}`;
+    await sql`DELETE FROM receipts WHERE id = ${receipt!.id}`;
+  }
+});
+
+test("sendAlert delivers to ServerChan Max only when enabled and rejects malformed keys without leaking", async () => {
+  const received: Array<{ url: string; body: { title: string; desp: string; short: string; tags: string } }> = [];
+  const serverchan = await stub((_hit, req) => {
+    received.push({ url: req.url, body: JSON.parse(req.body) });
+    return { code: 0, message: "ok" };
+  });
+  const saved = {
+    enabled: process.env.SERVERCHAN_MAX_ENABLED,
+    key: process.env.SERVERCHAN_MAX_KEY,
+    base: process.env.SERVERCHAN_MAX_BASE_URL,
+    feishu: process.env.FEISHU_INTERNAL_ENABLED,
+  };
+  try {
+    process.env.FEISHU_INTERNAL_ENABLED = "false";
+    process.env.SERVERCHAN_MAX_ENABLED = "false";
+    process.env.SERVERCHAN_MAX_KEY = "scx-99999-testTokenSecret123";
+    process.env.SERVERCHAN_MAX_BASE_URL = serverchan.url;
+    assert.equal(await sendAlert("Test off", ["line 1"]), "disabled");
+    assert.equal(received.length, 0);
+
+    process.env.SERVERCHAN_MAX_ENABLED = "true";
+    assert.equal(await sendAlert("SocialData 故障", ["影响：X 停更", "细节：HTTP 500"]), "sent");
+    assert.equal(received.length, 1);
+    assert.equal(received[0]!.url, "/scx-99999-testTokenSecret123.send");
+    assert.match(received[0]!.body.title, /SocialData 故障/);
+    assert.equal(received[0]!.body.desp, "影响：X 停更\n\n细节：HTTP 500");
+    assert.equal(received[0]!.body.tags, "少女乐队|告警");
+
+    const badKey = "bad-secret-value-never-leak";
+    process.env.SERVERCHAN_MAX_KEY = badKey;
+    await assert.rejects(
+      () => sendAlert("Bad key", ["x"]),
+      (err: Error) => /invalid/.test(err.message) && !err.message.includes(badKey),
+    );
+  } finally {
+    await serverchan.close();
+    for (const [envKey, val] of [
+      ["SERVERCHAN_MAX_ENABLED", saved.enabled],
+      ["SERVERCHAN_MAX_KEY", saved.key],
+      ["SERVERCHAN_MAX_BASE_URL", saved.base],
+      ["FEISHU_INTERNAL_ENABLED", saved.feishu],
+    ] as const) {
+      if (val === undefined) delete process.env[envKey];
+      else process.env[envKey] = val;
+    }
   }
 });

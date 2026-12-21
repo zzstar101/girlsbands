@@ -7,6 +7,7 @@
  * 账号写进去（免费），其余 handle 限流地查一次（30 天内不重复）。读取路径不能联网，所以
  * 展示时的补齐发生在查询的 JOIN 里（publication/items.ts）。
  */
+import { config, credential } from "../config.ts";
 import { sql } from "../db.ts";
 import { enqueue, QUEUES } from "../jobs/queue.ts";
 import { guardedFetch } from "../lib/http-fetch.ts";
@@ -14,8 +15,10 @@ import type { MediaItem, XPostData } from "../content/materials.ts";
 import type { Candidate } from "./types.ts";
 import type { XFeedOwner } from "./rss.ts";
 
-/** fxtwitter: 不要 key，按 handle 给名字和头像。 */
-const FX_BASE = "https://api.fxtwitter.com";
+/** fxtwitter: 不要 key，按 handle 给名字和头像。测试可通过 FXTWITTER_BASE_URL 指向本地假服务。 */
+export function fxBase(): string {
+  return (credential("collectors", "FXTWITTER_BASE_URL") ?? "https://api.fxtwitter.com").replace(/\/+$/, "");
+}
 
 /** 一次采集最多补几个陌生 handle：每个都是一次网络请求，不能让采集卡在这上面。 */
 const ENRICH_LIMIT = 10;
@@ -59,7 +62,7 @@ export interface FxTweet {
 }
 
 /** fxtwitter 的头像默认给 48px 的 `_normal`，站上要放大看，换成 `_bigger`。 */
-function biggerAvatar(url: string | undefined): string | null {
+export function biggerAvatar(url: string | undefined): string | null {
   const trimmed = url?.trim();
   return trimmed ? trimmed.replace(/_normal\./, "_bigger.") : null;
 }
@@ -199,7 +202,7 @@ async function staleProfiles(handles: readonly string[], limit: number): Promise
 
 /** 查一个账号的名字和头像。查不到（或挂了）返回 null，绝不抛出去。 */
 export async function fetchXProfile(handle: string): Promise<Omit<XProfileSeed, "handle"> | null> {
-  const res = await guardedFetch(`${FX_BASE}/${encodeURIComponent(handle)}`, {
+  const res = await guardedFetch(`${fxBase()}/${encodeURIComponent(handle)}`, {
     timeoutMs: LOOKUP_TIMEOUT_MS,
     headers: { accept: "application/json" },
   });
@@ -212,7 +215,7 @@ export async function fetchXProfile(handle: string): Promise<Omit<XProfileSeed, 
 
 /** 查一条推文。删推/隐藏返回 null（fxtwitter 给 404），调用方跳过即可。 */
 export async function fetchXStatus(handle: string, id: string): Promise<FxTweet | null> {
-  const res = await guardedFetch(`${FX_BASE}/${encodeURIComponent(handle)}/status/${encodeURIComponent(id)}`, {
+  const res = await guardedFetch(`${fxBase()}/${encodeURIComponent(handle)}/status/${encodeURIComponent(id)}`, {
     timeoutMs: STATUS_TIMEOUT_MS,
     headers: { accept: "application/json" },
   });

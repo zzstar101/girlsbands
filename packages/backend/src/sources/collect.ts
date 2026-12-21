@@ -5,7 +5,8 @@ import { identityKeyFor, upsertMaterial } from "../content/materials.ts";
 import { identityKeyForUrl } from "../lib/url.ts";
 import { enqueue, QUEUES, shutdownSignal } from "../jobs/queue.ts";
 import { queueProcessing } from "../jobs/content.ts";
-import { BudgetExceededError, completeReceipt } from "../providers/receipts.ts";
+import { BudgetExceededError, completeReceipt, ProviderRejectedError } from "../providers/receipts.ts";
+import { fetchFxTimeline, FX_ACCOUNT_GAP_MS, fxV2ProfilesOf, fxV2StatusToCandidate, keepFxStatus } from "../providers/fxtwitter.ts";
 import { fetchRss, type XFeedOwner } from "./rss.ts";
 import { allowed, fetchDetail, fetchWebList, type DetailNeed } from "./web-list.ts";
 import { unsupportedConfig } from "./config-keys.ts";
@@ -92,7 +93,7 @@ async function store(sourceId: string, candidates: Candidate[], backfill: string
  * one interval later. A failure counts toward "failing" (5 in a row) and waits longer after each one,
  * up to six hours; a full budget is not the source's failure: it waits 15 minutes and counts nothing.
  */
-async function recordFetch(db: Db, sourceId: string, runId: number, run: { found: number; created: number; detail: object | null } & ({ cursor: Record<string, unknown> } | { error: string; budget: boolean })): Promise<void> {
+async function recordFetch(db: Db, sourceId: string, runId: number, run: { found: number; created: number; detail: object | null } & ({ cursor: Record<string, unknown> } | { error: string; budget: boolean; runStatus?: "ok" | "failed"; nextFetchMinutes?: number })): Promise<void> {
   const detail = run.detail ? db.json(run.detail as never) : null;
   if ("cursor" in run) {
     await db`
@@ -103,16 +104,47 @@ async function recordFetch(db: Db, sourceId: string, runId: number, run: { found
     await db`UPDATE fetch_runs SET status = 'ok', finished_at = now(), found_count = ${run.found}, new_count = ${run.created}, detail = ${detail} WHERE id = ${runId}`;
     return;
   }
+  const nextMinutes = run.nextFetchMinutes ?? null;
   await db`
     UPDATE sources SET last_fetch_at = now(),
       fail_count = CASE WHEN ${run.budget} THEN fail_count ELSE fail_count + 1 END,
       last_error = ${run.error},
       health = CASE WHEN ${run.budget} THEN health WHEN fail_count + 1 >= 5 THEN 'failing' ELSE 'degraded' END,
-      next_fetch_at = now() + make_interval(mins => CASE WHEN ${run.budget} THEN 15 ELSE LEAST(interval_minutes * (fail_count + 2), 360) END),
+      next_fetch_at = now() + make_interval(mins => CASE
+        WHEN ${nextMinutes !== null} THEN ${nextMinutes ?? 60}
+        WHEN ${run.budget} THEN 15
+        ELSE LEAST(interval_minutes * (fail_count + 2), 360)
+      END),
       updated_at = now()
     WHERE id = ${sourceId}`;
-  await db`UPDATE fetch_runs SET status = 'failed', finished_at = now(), found_count = ${run.found}, new_count = ${run.created},
+  await db`UPDATE fetch_runs SET status = ${run.runStatus ?? "failed"}, finished_at = now(), found_count = ${run.found}, new_count = ${run.created},
               error = ${run.error}, detail = ${detail} WHERE id = ${runId}`;
+}
+
+/** Fallback valve: off unless explicitly set to "true". Only triggers on SocialData 5xx outages. */
+const fxFallbackEnabled = () => process.env.FXTWITTER_FALLBACK_ENABLED === "true";
+const FX_FALLBACK_MINUTES = 60;
+const isSearchOutage = (error: unknown) =>
+  fxFallbackEnabled() && error instanceof ProviderRejectedError && error.status !== null && error.status >= 500;
+
+/** Reads one plain account via FxTwitter v2; never changes SocialData's lastTweetId cursor. */
+async function fetchAccountViaFxTwitter(source: SourceRow, handle: string): Promise<{ candidates: Candidate[]; found: number; created: number; revised: number }> {
+  const statuses = await fetchFxTimeline(handle);
+  try { await recordXProfiles(fxV2ProfilesOf(statuses)); } catch { /* display data only */ }
+  const allowSelfThread = !!selfThreadHandle(source);
+  const candidates = statuses
+    .filter((s) => keepFxStatus(s, handle, allowSelfThread))
+    .map(fxV2StatusToCandidate)
+    .filter((c): c is Candidate => c !== null)
+    .filter((c) => allowed(c.url, source))
+    .map((c) => rewriteUrl(c, source))
+    .filter((c) => !noiseFiltered(c, source));
+  const { created, revised } = await store(source.id, candidates, null);
+  return { candidates, found: candidates.length, created, revised };
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 /** A listing that came back with nothing: a quiet keyword, not a broken source. */
@@ -186,7 +218,31 @@ export async function collectSource(sourceId: string, opts: { force?: boolean } 
       detail = listing.detail;
     }
     else {
-      const x = await fetchXSearch(source);
+      let x: Awaited<ReturnType<typeof fetchXSearch>>;
+      try {
+        x = await fetchXSearch(source);
+      } catch (error) {
+        if (shutdownSignal.signal.aborted || !isSearchOutage(error)) throw error;
+        const handle = shardHandle(source);
+        if (!handle) throw error;
+        const message = String(error instanceof Error ? error.message : error).slice(0, 700);
+        try {
+          const fx = await fetchAccountViaFxTwitter(source, handle);
+          await recordFetch(sql, sourceId, run!.id, {
+            found: fx.found,
+            created: fx.created,
+            detail: { fallback: "fxtwitter", socialdataError: message },
+            error: `${message}（fxtwitter 兜底已抓取 ${fx.found} 条）`.slice(0, 1000),
+            budget: false,
+            runStatus: "ok",
+            nextFetchMinutes: FX_FALLBACK_MINUTES,
+          });
+          return { sourceId, status: "ok", found: fx.found, created: fx.created, revised: fx.revised };
+        } catch (fxError) {
+          const fxMsg = String(fxError instanceof Error ? fxError.message : fxError).slice(0, 250);
+          throw new Error(`${message}; fxtwitter fallback failed: ${fxMsg}`);
+        }
+      }
       candidates = x.candidates;
       // Names and avatars for the timeline cards; display data only, never blocks the fetch.
       try { await recordXProfiles(x.profiles); } catch { /* best effort */ }
@@ -387,6 +443,58 @@ export async function collectXShard(key: string, sourceIds: string[]): Promise<{
   } catch (error) {
     if (shutdownSignal.signal.aborted) throw error;
     const message = String(error instanceof Error ? error.message : error).slice(0, 1000);
+    if (isSearchOutage(error)) {
+      const fxResults = new Map<string, { ok: boolean; found: number; created: number; error?: string }>();
+      let fxOk = 0;
+      let fxFailed = 0;
+      for (const [i, m] of members.entries()) {
+        shutdownSignal.signal.throwIfAborted();
+        if (i > 0) await sleep(FX_ACCOUNT_GAP_MS);
+        const handle = shardHandle(m)!;
+        try {
+          const fx = await fetchAccountViaFxTwitter(m, handle);
+          fxResults.set(m.id, { ok: true, found: fx.found, created: fx.created });
+          found += fx.found;
+          created += fx.created;
+          fxOk += 1;
+        } catch (fxError) {
+          if (shutdownSignal.signal.aborted) throw fxError;
+          const fxMsg = String(fxError instanceof Error ? fxError.message : fxError).slice(0, 250);
+          fxResults.set(m.id, { ok: false, found: 0, created: 0, error: fxMsg });
+          fxFailed += 1;
+        }
+      }
+      if (fxOk > 0) {
+        const baseDetail = { shard: key, accounts: members.length, fallback: "fxtwitter", fxOk, fxFailed, socialdataError: message.slice(0, 500) };
+        for (const m of members) {
+          const r = fxResults.get(m.id)!;
+          await recordFetch(sql, m.id, runs.get(m.id)!, r.ok
+            ? {
+                found: r.found,
+                created: r.created,
+                detail: baseDetail,
+                error: `${message.slice(0, 700)}（fxtwitter 兜底已抓取 ${r.found} 条）`.slice(0, 1000),
+                budget: false,
+                runStatus: "ok",
+                nextFetchMinutes: FX_FALLBACK_MINUTES,
+              }
+            : {
+                found: 0,
+                created: 0,
+                detail: baseDetail,
+                error: `${message.slice(0, 700)}; fxtwitter fallback failed: ${r.error}`.slice(0, 1000),
+                budget: false,
+                nextFetchMinutes: FX_FALLBACK_MINUTES,
+              });
+        }
+        return { key, status: "ok", accounts: members.length, found, created };
+      }
+      const combined = `${message.slice(0, 700)}; fxtwitter fallback failed (${fxFailed}/${members.length})`.slice(0, 1000);
+      for (const m of members) {
+        await recordFetch(sql, m.id, runs.get(m.id)!, { found: 0, created: 0, detail: { shard: key, accounts: members.length, fallback: "fxtwitter", fxOk, fxFailed }, error: combined, budget: false });
+      }
+      return { key, status: "failed", accounts: members.length, found, created, error: combined };
+    }
     const budget = error instanceof BudgetExceededError;
     for (const m of members) {
       await recordFetch(sql, m.id, runs.get(m.id)!, { found: 0, created: 0, detail: { shard: key, accounts: members.length }, error: message, budget });

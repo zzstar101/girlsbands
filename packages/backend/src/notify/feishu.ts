@@ -7,6 +7,7 @@ import path from "node:path";
 import { beijingDate, beijingTime } from "@girlsbands/contracts/time";
 import { config, credential } from "../config.ts";
 import { sql } from "../db.ts";
+import { sendServerChanMax, serverChanMaxEnabled } from "./serverchan.ts";
 
 const API = "https://open.feishu.cn/open-apis";
 
@@ -112,18 +113,32 @@ export function formatRecovery(title: string, since: Date, now: number): { title
   return { title: `✅ 已恢复：${title}`, lines: [`持续 ${duration(now - since.getTime())}（${beijingStamp(since)} 起）`] };
 }
 
-/** Operations alert: the alert chat, falling back to the internal feedback chat — never a content group. */
+/** Operations alert: sends to Feishu alert/internal chat and/or ServerChan Max (each off unless explicitly enabled). */
 export async function sendAlert(title: string, lines: string[]): Promise<"sent" | "disabled"> {
   // Production needs no label; any other environment that has sending on says which one it is.
-  const text = `${config.environmentName === "production" ? "" : `【${config.environmentName}】`}${title}\n${lines.join("\n")}`;
-  if (!feishuInternalEnabled()) {
-    console.log(JSON.stringify({ level: "warn", msg: "alert (not sent: FEISHU_INTERNAL_ENABLED is off)", title, lines }));
+  const fullTitle = `${config.environmentName === "production" ? "" : `【${config.environmentName}】`}${title}`;
+  const chat = feishuInternalEnabled() ? (credential("integrations", "FEISHU_ALERT_CHAT_ID") ?? credential("integrations", "FEISHU_INTERNAL_CHAT_ID")) : null;
+  const useServerChan = serverChanMaxEnabled() && !!credential("integrations", "SERVERCHAN_MAX_KEY");
+  if (!chat && !useServerChan) {
+    console.log(JSON.stringify({ level: "warn", msg: "alert (not sent: no alert channel enabled)", title, lines }));
     return "disabled";
   }
-  const chat = credential("integrations", "FEISHU_ALERT_CHAT_ID") ?? credential("integrations", "FEISHU_INTERNAL_CHAT_ID");
-  if (!chat) return "disabled";
-  await sendToChat(chat, "text", { text });
-  return "sent";
+  const tasks: Array<{ channel: string; run: () => Promise<unknown> }> = [];
+  if (chat) tasks.push({ channel: "feishu", run: () => sendToChat(chat, "text", { text: `${fullTitle}\n${lines.join("\n")}` }) });
+  if (useServerChan) tasks.push({ channel: "serverchan", run: () => sendServerChanMax(fullTitle, lines) });
+  let delivered = 0;
+  let lastError: unknown = null;
+  for (const task of tasks) {
+    try {
+      await task.run();
+      delivered += 1;
+    } catch (error) {
+      lastError = error;
+      console.warn(JSON.stringify({ level: "error", msg: "alert channel failed", channel: task.channel, error: String(error instanceof Error ? error.message : error) }));
+    }
+  }
+  if (delivered === 0 && lastError !== null) throw lastError;
+  return delivered > 0 ? "sent" : "disabled";
 }
 
 /** A screenshot that still cannot be uploaded this long after the feedback is given up: the text goes without it. */
