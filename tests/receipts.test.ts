@@ -117,6 +117,45 @@ test("a fully received non-object model response is unusable output, not an unkn
   }
 });
 
+test("a single missing outer brace is repaired only on clean stop, and unusable errors record finish and reasoning", async () => {
+  let payload: unknown = {};
+  const custom = await stub(() => payload);
+  const original = process.env.DEEPSEEK_BASE_URL;
+  process.env.DEEPSEEK_BASE_URL = `${custom.url}/v1`;
+  try {
+    // Clean stop omitting only the root closing brace (observed 43/44 times on DeepSeek-V4.1-Flash group_article).
+    payload = { choices: [{ finish_reason: "stop", message: { content: '{"ok":true,"nested":{"v":1}' } }], usage };
+    const subjectStop = `single-brace-stop-${tag()}`;
+    const res = await chatJson({
+      model: "deepseek-flash", purpose: "invariant_test", subject: subjectStop, promptVersion: "t1",
+      system: "s", user: `input ${subjectStop}`, schema: z.object({ ok: z.boolean(), nested: z.object({ v: z.number() }) }),
+    });
+    assert.deepEqual(res.data, { ok: true, nested: { v: 1 } });
+
+    // Truncated by length must still fail and persist finish/reasoning diagnostics in both error and receipt.
+    const subjectLength = `truncated-length-${tag()}`;
+    payload = { choices: [{ finish_reason: "length", message: { content: "thinking...", reasoning_content: "thinking..." } }], usage };
+    await assert.rejects(
+      ask(subjectLength),
+      (error: unknown) => error instanceof ModelOutputError
+        && /finish=length/.test(error.message)
+        && /reasoningChars=11/.test(error.message)
+        && /eqReasoning/.test(error.message),
+    );
+    const [r] = await sql<{ status: string; error: string }[]>`SELECT status, error FROM receipts WHERE subject = ${subjectLength}`;
+    assert.equal(r!.status, "failed");
+    assert.match(r!.error, /finish=length.*contentChars=11.*reasoningChars=11.*eqReasoning/);
+
+    // Truncated JSON missing a closing brace must NOT be auto-closed when finish_reason is length.
+    const subjectJsonLength = `brace-length-${tag()}`;
+    payload = { choices: [{ finish_reason: "length", message: { content: '{"ok":true' } }], usage };
+    await assert.rejects(ask(subjectJsonLength), (error: unknown) => error instanceof ModelOutputError && /finish=length/.test(error.message));
+  } finally {
+    process.env.DEEPSEEK_BASE_URL = original;
+    await custom.close();
+  }
+});
+
 test("retries of unusable answers stop at the budget, and every request sent is counted", async () => {
   answer = () => "sorry, not json";
   const subject = `budget-${tag()}`;

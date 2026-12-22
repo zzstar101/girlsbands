@@ -119,11 +119,24 @@ test("selected identity delays show reader impact, recovery state and the affect
     assert.equal(warning?.level, "now");
     assert.match(warning!.impact!, /1 条.*精选/);
     assert.match(warning!.heals!, /人工|处理后/);
+    assert.doesNotMatch(warning!.action!, /结果未知/, "non-unknown failures should not tell the owner to check unknown billing");
     assert.match(warning!.detail!, /group-alert-failed/);
     const runs = await runsOverview();
     assert.equal(runs.grouping.waiting, 3, "the runs page includes normal waits but no false candidates");
     assert.equal(runs.grouping.needsAttention, 1);
     assert.ok(runs.grouping.items.some((item) => item.articleId === "group-alert-failed" && item.recovery === "manual"));
+
+    // Pending grouping whose replacement revision failed analysis will never be picked up by sweepUngrouped.
+    await make("group-alert-rev-failed", 25, "pending");
+    await sql`UPDATE articles SET revision=2, processing_state='failed', processing_error='No JSON object [finish=length]' WHERE id='group-alert-rev-failed'`;
+    const revRuns = await runsOverview();
+    const revItem = revRuns.grouping.items.find((item) => item.articleId === "group-alert-rev-failed");
+    assert.equal(revItem?.recovery, "manual");
+    assert.match(revItem?.error ?? "", /当前修订分析失败.*finish=length/);
+    warning = await finding();
+    assert.match(warning!.heals!, /2 条需要人工处理/);
+    assert.match(warning!.detail!, /group-alert-rev-failed.*当前修订分析失败/);
+    await sql`UPDATE articles SET grouping_status='complete',grouped_at=now() WHERE id='group-alert-rev-failed'`;
 
     const [receipt] = await sql<{ id: number }[]>`INSERT INTO receipts(logical_key,service,purpose,subject,status)
       VALUES('group-alert-receipt','deepseek','event_identity','article:group-alert-failed','unknown') RETURNING id`;
@@ -135,6 +148,7 @@ test("selected identity delays show reader impact, recovery state and the affect
       VALUES(${receipt!.id},'deepseek',1,'failed','自动放行：结果未知超过 30 分钟，未核对是否计费')`;
     warning = await finding();
     assert.match(warning!.heals!, /人工|处理后/);
+    assert.match(warning!.action!, /结果未知/);
     assert.match(warning!.detail!, new RegExp(`#${receipt!.id}`));
 
     await sql`UPDATE articles SET grouping_status='complete',grouped_at=now(),grouping_receipt_id=NULL WHERE id='group-alert-failed'`;

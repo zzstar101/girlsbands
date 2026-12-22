@@ -55,6 +55,7 @@ export async function collectFindings(now = Date.now()): Promise<Finding[]> {
     if (waiting.length) {
       const manual = waiting.filter((item) => item.recovery === "manual").length;
       const receipt = waiting.some((item) => item.recovery === "receipt");
+      const hasUnknown = waiting.some((item) => item.unknownReceipt);
       out.push({
         key: "content.grouping",
         level: "now",
@@ -62,7 +63,11 @@ export async function collectFindings(now = Date.now()): Promise<Finding[]> {
         impact: `${waiting.length} 条已达到精选条件的新闻等待确认超过 10 分钟，还没进入精选，读者可能晚看到这些更新`,
         heals: manual ? `${manual} 条需要人工处理后才能恢复${manual < waiting.length ? "；其余仍在自动恢复" : ""}`
           : receipt ? "仍在等待自动恢复；付费结果未知的请求会在 30 分钟后自动放行一次" : "还会自动重试，但等待已经超过正常范围",
-        action: manual ? "转给 AI 处理；结果未知的付费请求需先核对计费与结果，再决定是否放行" : "转给 AI 检查等待原因，避免继续积压",
+        action: manual
+          ? hasUnknown
+            ? "转给 AI 处理；结果未知的付费请求需先核对计费与结果，再决定是否放行"
+            : "转给 AI 处理；先查看失败原因再重跑对应步骤"
+          : "转给 AI 检查等待原因，避免继续积压",
         detail: waiting.slice(0, 8).map((item) => `${item.articleId}（${duration(now - item.since.getTime())}）${item.receiptId ? ` 回执 #${item.receiptId}` : ""}${item.error ? `：${item.error.slice(0, 120)}` : ""}`).join("；"),
         since: waiting[0]!.since,
       });

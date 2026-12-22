@@ -116,7 +116,33 @@ export class ModelOutputError extends Error {
   }
 }
 
-function extractJson(text: string): unknown {
+function missingSingleRootBrace(json: string): boolean {
+  let inString = false;
+  let escaped = false;
+  let braces = 0;
+  let brackets = 0;
+  for (const ch of json) {
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === "{") braces += 1;
+    else if (ch === "}") {
+      braces -= 1;
+      if (braces < 0) return false;
+    } else if (ch === "[") brackets += 1;
+    else if (ch === "]") {
+      brackets -= 1;
+      if (brackets < 0) return false;
+    }
+  }
+  return !inString && brackets === 0 && braces === 1;
+}
+
+function extractJson(text: string, opts?: { allowSingleClosingBrace?: boolean }): unknown {
   let t = text.trim();
   const fence = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(t);
   if (fence) t = fence[1]!;
@@ -126,9 +152,43 @@ function extractJson(text: string): unknown {
   const body = t.slice(start, end + 1);
   try {
     return JSON.parse(body);
-  } catch {
-    return JSON.parse(escapeControlCharsInStrings(body));
+  } catch (firstError) {
+    const escaped = escapeControlCharsInStrings(body);
+    try {
+      return JSON.parse(escaped);
+    } catch {
+      // Production DeepSeek-V4.1-Flash occasionally stops cleanly right before the root closing brace.
+      // Only close a single unmatched outer brace on finish_reason=stop; schema validation still runs.
+      if (opts?.allowSingleClosingBrace && missingSingleRootBrace(escaped)) return JSON.parse(`${escaped}}`);
+      throw firstError;
+    }
   }
+}
+
+interface ChatCompletionPayload {
+  choices?: Array<{
+    message?: { content?: string | null; reasoning_content?: string | null; refusal?: string | null };
+    finish_reason?: string | null;
+  }>;
+  unparsable?: string;
+  usage?: Record<string, unknown>;
+}
+
+function outputDiagnostics(response: ChatCompletionPayload): string {
+  const parts: string[] = [];
+  if (response.unparsable !== undefined) parts.push("unparsable=true");
+  const choice = response.choices?.[0];
+  if (choice?.finish_reason) parts.push(`finish=${choice.finish_reason}`);
+  const content = choice?.message?.content ?? "";
+  parts.push(`contentChars=${content.length}`);
+  const reasoning = choice?.message?.reasoning_content;
+  if (typeof reasoning === "string" && reasoning.length > 0) {
+    parts.push(`reasoningChars=${reasoning.length}`);
+    if (content === reasoning) parts.push("eqReasoning");
+  }
+  const refusal = choice?.message?.refusal;
+  if (typeof refusal === "string" && refusal.trim()) parts.push(`refusal=${refusal.trim().slice(0, 80)}`);
+  return parts.join(", ");
 }
 
 /** Models sometimes emit raw newlines or tabs inside JSON strings (multi-line posts); escape only those. */
@@ -224,15 +284,17 @@ export async function chatJson<S extends z.ZodType>(opts: ChatJsonOptions<S>): P
     },
   );
 
-  const response = receipt.response as { choices?: Array<{ message?: { content?: string }; finish_reason?: string }>; usage?: Record<string, unknown> };
-  const content = response.choices?.[0]?.message?.content ?? "";
+  const response = receipt.response as ChatCompletionPayload;
+  const choice = response.choices?.[0];
+  const content = choice?.message?.content ?? "";
   let parsed: z.infer<S>;
   try {
-    parsed = opts.schema.parse(opts.parse ? opts.parse(content) : extractJson(content));
+    parsed = opts.schema.parse(opts.parse ? opts.parse(content) : extractJson(content, { allowSingleClosingBrace: choice?.finish_reason === "stop" }));
   } catch (error) {
-    // Unusable output: record it and let a later attempt pay for a fresh answer.
-    await rejectReceivedResponse(receipt.receiptId, `unusable output: ${String(error).slice(0, 500)}`);
-    throw new ModelOutputError(`Model ${opts.model} returned unusable output for ${opts.subject}: ${String(error).slice(0, 300)}`, receipt.receiptId);
+    // Unusable output: record it (with finish/reasoning diagnostics) and let a later attempt pay for a fresh answer.
+    const diag = outputDiagnostics(response);
+    await rejectReceivedResponse(receipt.receiptId, `unusable output: ${String(error).slice(0, 400)}${diag ? ` [${diag}]` : ""}`);
+    throw new ModelOutputError(`Model ${opts.model} returned unusable output for ${opts.subject}: ${String(error).slice(0, 220)}${diag ? ` [${diag}]` : ""}`, receipt.receiptId);
   }
   return { data: parsed, receiptId: receipt.receiptId, reused: receipt.reused, model: spec.key, usage: response.usage ?? null };
 }
